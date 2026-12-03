@@ -11,7 +11,7 @@ object Save {
 
     fun toJson(w: World): String {
         val o = JSONObject()
-        o.put("v", 2)
+        o.put("v", 3); o.put("n", N); o.put("sy", w.startYear); o.put("sc", w.scenario)
         o.put("terrain", ints(w.terrain)); o.put("deposit", ints(w.deposit))
         o.put("net", ints(w.net)); o.put("house", ints(w.house))
         o.put("money", w.money); o.put("loan", w.loan); o.put("day", w.day)
@@ -47,6 +47,7 @@ object Save {
             val j = JSONObject()
             j.put("name", c.name); j.put("color", c.color); j.put("money", c.money); j.put("pl", c.profitLast)
             j.put("goods", JSONArray(c.goods.map { it.name }))
+            j.put("inv", ints(c.inv)); j.put("base", c.base); j.put("tgt", c.target?.name ?: "")
             co.put(j)
         }
         o.put("companies", co)
@@ -58,7 +59,9 @@ object Save {
     fun fromJson(s: String): World {
         val o = JSONObject(s)
         if (o.optInt("v") < 2) throw IllegalStateException("old save")
+        N = o.optInt("n", 56)
         val w = World()
+        w.startYear = o.optInt("sy", 1900); w.scenario = o.optInt("sc", 0)
         for ((k, l) in listOf("hm" to w.histMoney, "hv" to w.histValue, "hp" to w.histProfit, "hs" to w.histSales))
             o.optJSONArray(k)?.let { a -> for (i in 0 until a.length()) l.add(a.getLong(i)) }
         parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit)
@@ -98,6 +101,8 @@ object Save {
             val j = co.getJSONObject(i)
             val c = Company(j.getString("name"), j.getInt("color"))
             c.money = j.getLong("money"); c.profitLast = j.optLong("pl")
+            j.optString("inv").takeIf { it.isNotEmpty() }?.let { parseInts(it, c.inv) }
+            c.base = j.optInt("base"); c.target = j.optString("tgt").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) }
             val g = j.getJSONArray("goods"); for (k in 0 until g.length()) c.goods.add(Good.valueOf(g.getString(k)))
             w.companies.add(c)
         }

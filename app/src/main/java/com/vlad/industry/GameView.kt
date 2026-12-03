@@ -206,7 +206,7 @@ class GameView(private val act: MainActivity) : View(act) {
                     val fx = b.x + s2 / 2; val fy = b.y + s2 / 2
                     val bx = isoX(fx, fy); val by = isoY(fx, fy)
                     if (b.size > 1) { fill.color = Color.rgb(150, 140, 120); diamond(b.x + 0.1f, b.y + 0.1f, s2 - 0.2f, s2 - 0.2f); c.drawPath(path, fill) }
-                    val h = when (b.type.kind) { Kind.RAW -> 12f; Kind.FACTORY -> 26f + 8f * (b.level - 1); Kind.SHOP -> 16f; Kind.WAREHOUSE -> 14f; Kind.STATION -> 7f }
+                    val h = when (b.type.kind) { Kind.RAW -> 12f; Kind.FACTORY -> 26f + 8f * (b.level - 1); Kind.SHOP -> 16f; Kind.WAREHOUSE -> 14f; Kind.STATION -> 7f; Kind.PORT -> 9f; Kind.AIRPORT -> 6f }
                     val top = if (b.owner > 0) w.companies[b.owner - 1].color else b.type.color
                     val k = if (b.size > 1) 1.45f else if (b.type.kind == Kind.STATION) 0.9f else 0.82f
                     boxAt(c, fx, fy, k, h, top, if (b.owner > 0) Color.rgb(200, 200, 200) else Color.rgb(220, 210, 190))
@@ -249,8 +249,15 @@ class GameView(private val act: MainActivity) : View(act) {
             val ax = v.path[a] % N + 0.5f; val ay = v.path[a] / N + 0.5f
             val bx = v.path[b] % N + 0.5f; val by = v.path[b] / N + 0.5f
             val tx = ax + (bx - ax) * f; val ty = ay + (by - ay) * f
-            val off = if (v.type.net == RAIL) 0f else if (v.state == VState.BACK) -0.12f else 0.12f
+            val off = if (v.type.net != ROAD) 0f else if (v.state == VState.BACK) -0.12f else 0.12f
             val sx = isoX(tx + off, ty - off); val sy = isoY(tx + off, ty - off)
+            if (v.type.net == WATER || v.type.net == AIR) {
+                val lift = if (v.type.net == AIR && (v.state == VState.GO || v.state == VState.BACK)) 40f else 0f
+                if (lift > 0) { fill.color = Color.argb(70, 0, 0, 0); c.drawOval(RectF(sx - 8, sy - 3, sx + 8, sy + 3), fill) }
+                text.textSize = if (v.type.net == AIR) 20f else 22f; text.textAlign = Paint.Align.CENTER
+                c.drawText(v.type.icon, sx, sy - lift, text)
+                continue
+            }
             fill.color = v.type.color
             val r = if (v.type.net == RAIL) 8f else 5f
             c.drawRoundRect(RectF(sx - r, sy - r - 6, sx + r, sy - 1), 3f, 3f, fill)

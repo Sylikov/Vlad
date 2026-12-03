@@ -20,14 +20,58 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         world = try {
             if (saveFile.exists()) Save.fromJson(saveFile.readText()).also { it.notify("Игра загружена") } else newWorld()
-        } catch (e: Exception) { newWorld() }
+        } catch (e: Exception) { N = 56; newWorld() }
         view = GameView(this)
         setContentView(view)
         hideBars()
-        if (world.day == 0 && world.buildings.isEmpty()) helpDialog()
+        if (world.day == 0 && world.buildings.isEmpty()) newGameDialog(first = true)
     }
 
     private fun newWorld() = World().also { it.generate() }
+
+    private fun newWorld(sc: Int, size: Int, cities: Int, ai: Int, year: Int, money: Long): World {
+        N = size
+        val w = World()
+        w.scenario = sc; w.startYear = year; w.money = money
+        w.generate(cities, ai)
+        for (co in w.companies) co.money = maxOf(250_000L, money * 3 / 2)
+        w.notify("🎯 Цель: ${SCENARIOS[sc].goal}")
+        return w
+    }
+
+    fun newGameDialog(first: Boolean = false) {
+        val items = SCENARIOS.map { "${it.title}\n    ${it.desc}\n    🎯 ${it.goal}" }.toTypedArray()
+        show(dlg(if (first) "Индустрия — выберите сценарий" else "Новая игра").setItems(items) { _, k ->
+            if (k == 0) customDialog() else {
+                val sc = SCENARIOS[k]
+                val ai = if (k == 4) 4 else 3
+                start(newWorld(k, 56, if (k == 3) 8 else 6, ai, sc.year, sc.money))
+            }
+        }.also { if (!first) it.setNegativeButton("Отмена", null) })
+    }
+
+    private fun customDialog() {
+        val sizes = intArrayOf(40, 56, 72); val sizeN = arrayOf("Маленькая 40×40 (4 города)", "Средняя 56×56 (6 городов)", "Большая 72×72 (9 городов)")
+        val cityN = intArrayOf(4, 6, 9)
+        show(dlg("Размер карты").setItems(sizeN) { _, s ->
+            val ais = arrayOf("Без конкурентов", "1 конкурент", "2 конкурента", "3 конкурента", "4 конкурента", "5 конкурентов")
+            show(dlg("Конкуренты").setItems(ais) { _, a ->
+                val years = intArrayOf(1900, 1930, 1960); val money = longArrayOf(150_000, 400_000, 1_500_000)
+                val yn = arrayOf("1900 — эпоха пара (150 000 \$)", "1930 — эпоха моторов (400 000 \$)", "1960 — эпоха электроники (1 500 000 \$)")
+                show(dlg("Стартовый год").setItems(yn) { _, y -> start(newWorld(0, sizes[s], cityN[s], a, years[y], money[y])) })
+            })
+        })
+    }
+
+    private fun start(w: World) {
+        world = w
+        view.world = w
+        view.tool = Tool.INFO; view.routeFrom = null; view.placeType = null
+        view.centerOn(N / 2f, N / 2f)
+        gameOverShown = false
+        save()
+        if (w.buildings.none { it.owner == 0 }) view.post { helpDialog() }
+    }
 
     @Suppress("DEPRECATION")
     private fun hideBars() {
@@ -58,14 +102,14 @@ class MainActivity : Activity() {
         val y = world.year()
         val types = BType.entries.filter { it.year <= y }
         val groups = listOf(Kind.RAW to "Добыча сырья", Kind.FACTORY to "Заводы", Kind.SHOP to "Торговля")
-        val labels = arrayOf("⛏ Добыча сырья", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Торговля", "🚉 Логистика: склады и станции")
+        val labels = arrayOf("⛏ Добыча сырья", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Торговля", "🚉 Логистика: склады, станции, порты, аэропорты")
         show(dlg("Строительство").setItems(labels) { _, which ->
             val list = when (which) {
                 0 -> types.filter { it.kind == Kind.RAW }
                 1 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false }
                 2 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true }
                 3 -> types.filter { it.kind == Kind.SHOP }
-                else -> types.filter { it.kind == Kind.WAREHOUSE || it.kind == Kind.STATION }
+                else -> types.filter { it.kind == Kind.WAREHOUSE || it.isHub }
             }
             pickBuilding(list)
         })
@@ -96,7 +140,7 @@ class MainActivity : Activity() {
     fun vehicleDialog(from: Building, to: Building, g: Good) {
         val list = VType.entries.filter { it.year <= world.year() }
         val items = list.map { v ->
-            "${v.icon} ${v.title} — ${fmt(v.cost)} \$\n    ${if (v.net == ROAD) "по дороге" else "по рельсам"}, груз ${v.cap}, скорость ${v.speed}, ${v.upkeep} \$/мес"
+            "${v.icon} ${v.title} — ${fmt(v.cost)} \$\n    ${v.netName}, груз ${v.cap}, скорость ${v.speed}, ${v.upkeep} \$/мес"
         }.toTypedArray()
         show(dlg("Транспорт: ${g.icon} ${g.title}\n${from.type.title} → ${to.type.title}").setItems(items) { _, w ->
             val err = world.addVehicle(list[w], from, to, g)
@@ -130,8 +174,8 @@ class MainActivity : Activity() {
                 for (g in Good.entries) if (b.stock[g.ordinal] > 0) { any = true; sb.append("  ${g.icon} ${g.title}: ${b.stock[g.ordinal]}/$WH_CAP\n") }
                 if (!any) sb.append("  пусто\n")
             }
-            Kind.STATION -> {
-                val served = w.buildings.filter { it.owner == 0 && it !== b && it.dist(b.x, b.y) <= 2 }
+            Kind.STATION, Kind.PORT, Kind.AIRPORT -> {
+                val served = w.buildings.filter { it.owner == 0 && it !== b && it.dist(b.x, b.y) <= b.type.hubRadius }
                 sb.append("Обслуживает здания:\n")
                 for (s in served) sb.append("  ${s.type.icon} ${s.type.title}\n")
                 if (served.isEmpty()) sb.append("  нет зданий рядом\n")
@@ -218,7 +262,7 @@ class MainActivity : Activity() {
                 7 -> helpDialog()
                 8 -> { save(); view.msg("💾 Сохранено") }
                 9 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
-                    .setPositiveButton("Да") { _, _ -> restart() }.setNegativeButton("Нет", null))
+                    .setPositiveButton("Да") { _, _ -> newGameDialog() }.setNegativeButton("Нет", null))
             }
         })
     }
@@ -242,7 +286,8 @@ class MainActivity : Activity() {
         for (i in w.fin.indices) { sb.append("  ${FIN_NAMES[i]}: ${fmt(w.fin[i])} \$\n"); tot += w.fin[i] }
         sb.append("  Итого: ${fmt(tot)} \$\n\n")
         sb.append("Деньги: ${fmt(w.money)} \$\nКредит: ${fmt(w.loan)} \$ (лимит ${fmt(w.maxLoan)})\nИмущество: ${fmt(w.assets())} \$\nСтоимость компании: ${fmt(w.companyValue())} \$\n")
-        sb.append("Цель: стоимость ${fmt(WIN_VALUE)} \$${if (w.won) " — ДОСТИГНУТА 🏆" else ""}\n\n")
+        val sc = SCENARIOS[w.scenario]
+        sb.append("Сценарий: ${sc.title}\n🎯 ${sc.goal}${if (w.won) " — ДОСТИГНУТА 🏆" else ""}\n\n")
         sb.append("Зданий: ${w.buildings.count { it.owner == 0 }}, транспорта: ${w.vehicles.size}")
         show(dlg("📊 Финансы").setMessage(sb).setPositiveButton("OK", null))
     }
@@ -294,13 +339,14 @@ class MainActivity : Activity() {
     fun helpDialog() {
         show(dlg("Индустрия — как играть").setMessage(
             """
-            Вы — промышленник начала XX века. Цель — построить компанию стоимостью ${fmt(WIN_VALUE)} $ и обойти конкурентов.
+            Вы — промышленник. Цель сценария: ${SCENARIOS[world.scenario].goal}.
 
             1. 🏗 Строить → «Добыча сырья»: ферма, лесозаготовка (рядом с лесом), шахты (на месторождениях — цветные точки на карте).
             2. Постройте завод, который перерабатывает это сырьё (например: Ферма → Мельница → Пекарня).
             3. 🏪 Поставьте Универмаг в городе.
             4. 🛣 Проложите дорогу (или 🛤 рельсы), примыкающую к зданиям.
             5. 🛤 Для поездов поставьте 🚉 станции у рельсов — поезд обслуживает здания в радиусе 2 клеток от станции.
+            ⚓ Порты у воды и 🛫 аэропорты работают так же (радиус 3): баржи ходят по рекам и озёрам, самолёты летят напрямую.
             📦 Склады принимают любые товары: через них удобно перегружать грузы с поездов на повозки.
             ⬆ Заводы 2×2 можно улучшать до 3 уровня (кнопка в окне здания) — производство растёт.
             6. 🚚 Маршрут: нажмите отправителя, затем получателя и купите транспорт.
@@ -321,9 +367,9 @@ class MainActivity : Activity() {
         gameOverShown = true
         runOnUiThread {
             AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("💀 Банкротство")
-                .setMessage("Ваша компания разорилась в ${world.year()} году.")
+                .setMessage(world.gameOverReason)
                 .setCancelable(false)
-                .setPositiveButton("Новая игра") { _, _ -> restart() }.show()
+                .setPositiveButton("Новая игра") { _, _ -> newGameDialog(first = true) }.show()
         }
     }
 }

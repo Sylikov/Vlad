@@ -62,4 +62,25 @@ class SimTest {
         println("delta=${w.money - m0} pop=${city.pop} year=${w.year()} sold=${city.playerSoldLast[Good.BREAD.ordinal]} veh=${w.vehicles.map { it.type.name + ":" + it.delivered }} hist=${w.histValue.size}")
         assertTrue(w.vehicles.take(9).all { it.delivered > 0 })
     }
+
+    @Test
+    fun aiAndShips() {
+        N = 56
+        val w = World(); w.generate(6, 3); w.money = 10_000_000
+        repeat(360 * 10 * 10) { w.update(0.1) }
+        for ((k, co) in w.companies.withIndex())
+            println("${co.name}: money=${co.money} goods=${co.goods} blds=${w.buildings.count { it.owner == k + 1 }} value=${w.aiValue(k)}")
+        println("sold total=${w.cities.sumOf { it.soldLast.sum() }}")
+        assertTrue(w.buildings.any { it.owner > 0 && it.type.kind == Kind.FACTORY })
+        // ships: two ports on the river, farm near each
+        val water = (0 until N * N).filter { w.terrain[it] == T_WATER && it / N in 8 until N - 8 }
+        fun portNear(i: Int): Building? = w.findSite(BType.PORT, i % N, i / N, 4)?.let { w.place(BType.PORT, it.first, it.second) }
+        val pA = portNear(water.first())?: return; val pB = portNear(water.last())?: return
+        val farm = w.findSite(BType.FARM, pA.x, pA.y, 3)!!.let { w.place(BType.FARM, it.first, it.second) }
+        val wh = w.findSite(BType.WAREHOUSE, pB.x, pB.y, 3)!!.let { w.place(BType.WAREHOUSE, it.first, it.second) }
+        val err = w.addVehicle(VType.BARGE, farm, wh)
+        println("barge: $err ports ${pA.x},${pA.y} ${pB.x},${pB.y}")
+        if (err == null) { repeat(600) { w.update(0.1) }; println("barge delivered ${w.vehicles.last().delivered}") }
+        for (s in SCENARIOS) println(s.title + " " + s.check(w))
+    }
 }
