@@ -11,7 +11,7 @@ object Save {
 
     fun toJson(w: World): String {
         val o = JSONObject()
-        o.put("v", 1)
+        o.put("v", 2)
         o.put("terrain", ints(w.terrain)); o.put("deposit", ints(w.deposit))
         o.put("net", ints(w.net)); o.put("house", ints(w.house))
         o.put("money", w.money); o.put("loan", w.loan); o.put("day", w.day)
@@ -30,7 +30,7 @@ object Save {
         for (b in w.buildings) {
             val j = JSONObject()
             j.put("id", b.id); j.put("t", b.type.name); j.put("x", b.x); j.put("y", b.y); j.put("o", b.owner)
-            j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
+            j.put("lv", b.level); j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
             bs.put(j)
         }
         o.put("buildings", bs)
@@ -50,12 +50,17 @@ object Save {
             co.put(j)
         }
         o.put("companies", co)
+        o.put("hm", JSONArray(w.histMoney)); o.put("hv", JSONArray(w.histValue))
+        o.put("hp", JSONArray(w.histProfit)); o.put("hs", JSONArray(w.histSales))
         return o.toString()
     }
 
     fun fromJson(s: String): World {
         val o = JSONObject(s)
+        if (o.optInt("v") < 2) throw IllegalStateException("old save")
         val w = World()
+        for ((k, l) in listOf("hm" to w.histMoney, "hv" to w.histValue, "hp" to w.histProfit, "hs" to w.histSales))
+            o.optJSONArray(k)?.let { a -> for (i in 0 until a.length()) l.add(a.getLong(i)) }
         parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit)
         parseInts(o.getString("net"), w.net); parseInts(o.getString("house"), w.house)
         w.money = o.getLong("money"); w.loan = o.getLong("loan"); w.day = o.getInt("day")
@@ -74,10 +79,10 @@ object Save {
         for (i in 0 until bs.length()) {
             val j = bs.getJSONObject(i)
             val b = Building(j.getInt("id"), BType.valueOf(j.getString("t")), j.getInt("x"), j.getInt("y"), j.getInt("o"))
-            b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
+            b.level = j.optInt("lv", 1); b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
             b.revLast = j.optLong("rl"); b.producedLast = j.optInt("pl")
             if (b.type.kind == Kind.SHOP) b.city = w.cityNear(b.x, b.y)
-            w.buildings.add(b); w.bById[b.id] = b; w.bld[w.idx(b.x, b.y)] = b.id
+            w.buildings.add(b); w.bById[b.id] = b; for ((tx, ty) in b.tiles()) w.bld[w.idx(tx, ty)] = b.id
         }
         val vs = o.getJSONArray("vehicles")
         for (i in 0 until vs.length()) {

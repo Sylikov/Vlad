@@ -162,8 +162,10 @@ class GameView(private val act: MainActivity) : View(act) {
         min(255, (Color.red(col) * f).toInt()), min(255, (Color.green(col) * f).toInt()), min(255, (Color.blue(col) * f).toInt())
     )
 
-    private fun box(c: Canvas, x: Int, y: Int, k: Float, h: Float, top: Int, wall: Int) {
-        val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+    private fun box(c: Canvas, x: Int, y: Int, k: Float, h: Float, top: Int, wall: Int) = boxAt(c, x + 0.5f, y + 0.5f, k, h, top, wall)
+
+    private fun boxAt(c: Canvas, fx: Float, fy: Float, k: Float, h: Float, top: Int, wall: Int) {
+        val cx = isoX(fx, fy); val cy = isoY(fx, fy)
         val hw = TW / 2 * k; val hh = TH / 2 * k
         path.reset(); path.moveTo(cx - hw, cy); path.lineTo(cx, cy + hh); path.lineTo(cx, cy + hh - h); path.lineTo(cx - hw, cy - h); path.close()
         fill.color = shade(wall, 0.85f); c.drawPath(path, fill)
@@ -198,17 +200,29 @@ class GameView(private val act: MainActivity) : View(act) {
                 val bid = w.bld[i]
                 if (bid != -1) {
                     val b = w.bById[bid] ?: continue
-                    val h = when (b.type.kind) { Kind.RAW -> 10f; Kind.FACTORY -> 22f; Kind.SHOP -> 16f }
+                    // draw multi-tile building once, at its front-most tile
+                    if (x != b.x + b.size - 1 || y != b.y + b.size - 1) continue
+                    val s2 = b.size.toFloat()
+                    val fx = b.x + s2 / 2; val fy = b.y + s2 / 2
+                    val bx = isoX(fx, fy); val by = isoY(fx, fy)
+                    if (b.size > 1) { fill.color = Color.rgb(150, 140, 120); diamond(b.x + 0.1f, b.y + 0.1f, s2 - 0.2f, s2 - 0.2f); c.drawPath(path, fill) }
+                    val h = when (b.type.kind) { Kind.RAW -> 12f; Kind.FACTORY -> 26f + 8f * (b.level - 1); Kind.SHOP -> 16f; Kind.WAREHOUSE -> 14f; Kind.STATION -> 7f }
                     val top = if (b.owner > 0) w.companies[b.owner - 1].color else b.type.color
-                    box(c, x, y, 0.82f, h, top, if (b.owner > 0) Color.rgb(200, 200, 200) else Color.rgb(220, 210, 190))
-                    text.textSize = 18f; text.textAlign = Paint.Align.CENTER
-                    c.drawText(b.type.icon, cx, cy - h + 4, text)
-                    if (b.owner == 0 && b.type.kind != Kind.SHOP && b.idleReason.isNotEmpty() && b.idleReason.startsWith("не")) {
-                        text.textSize = 12f; c.drawText("❗", cx + 18, cy - h - 6, text)
+                    val k = if (b.size > 1) 1.45f else if (b.type.kind == Kind.STATION) 0.9f else 0.82f
+                    boxAt(c, fx, fy, k, h, top, if (b.owner > 0) Color.rgb(200, 200, 200) else Color.rgb(220, 210, 190))
+                    if (b.type.kind == Kind.FACTORY) { // chimney
+                        fill.color = Color.rgb(120, 60, 50); c.drawRect(bx + 14, by - h - 26, bx + 20, by - h + 2, fill)
+                        if (b.idleReason.isEmpty() && w.day % 2 == 0) { fill.color = Color.argb(120, 220, 220, 220); c.drawCircle(bx + 18, by - h - 32, 5f, fill) }
+                    }
+                    text.textSize = if (b.size > 1) 26f else 18f; text.textAlign = Paint.Align.CENTER
+                    c.drawText(b.type.icon, bx, by - h + 6, text)
+                    if (b.level > 1) { text.textSize = 11f; c.drawText("★".repeat(b.level - 1), bx, by - h + 20, text) }
+                    if (b.owner == 0 && b.idleReason.startsWith("не")) {
+                        text.textSize = 12f; c.drawText("❗", bx - 22, by - h - 6, text)
                     }
                     if (b === routeFrom) {
                         stroke.color = Color.YELLOW; stroke.strokeWidth = 3f
-                        diamond(x.toFloat(), y.toFloat()); c.drawPath(path, stroke)
+                        diamond(b.x.toFloat(), b.y.toFloat(), s2, s2); c.drawPath(path, stroke)
                     }
                 }
             }
@@ -275,7 +289,7 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.ROAD -> "Ведите пальцем, чтобы прокладывать дорогу (${ROAD_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.RAIL -> "Ведите пальцем, чтобы прокладывать рельсы (${RAIL_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.BUILD -> placeType?.let { "Выберите клетку для: ${it.icon} ${it.title} (${fmt(it.cost)} \$)" } ?: "Выберите здание"
-            Tool.ROUTE -> if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ для «${routeFrom!!.type.output?.title}»"
+            Tool.ROUTE -> if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ" + (routeFrom!!.type.output?.let { " для «${it.title}»" } ?: "")
             Tool.BULLDOZE -> "Снос: нажмите на дорогу, рельсы, лес или своё здание"
             else -> ""
         }
@@ -435,14 +449,15 @@ class GameView(private val act: MainActivity) : View(act) {
                 if (b == null || b.owner != 0) { msg("Выберите своё здание"); return }
                 val from = routeFrom
                 if (from == null) {
-                    if (b.type.output == null) { msg("Это здание ничего не производит"); return }
+                    if (b.type.output == null && b.type.kind != Kind.WAREHOUSE) { msg("Отправителем может быть производство или склад"); return }
                     routeFrom = b
                 } else if (b === from) {
                     routeFrom = null
                 } else {
-                    val g = from.type.output!!
+                    val g = from.type.output
+                    if (g == null) { act.pickGood(from, b); return }
                     if (!w.accepts(b, g)) { msg("❌ ${b.type.title} не принимает ${g.title}"); return }
-                    act.vehicleDialog(from, b)
+                    act.vehicleDialog(from, b, g)
                 }
             }
             Tool.BULLDOZE -> {

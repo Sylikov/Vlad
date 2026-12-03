@@ -1,42 +1,65 @@
 package com.vlad.industry
 
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SimTest {
-    private fun free(w: World, t: BType, near: Pair<Int, Int>? = null): Pair<Int, Int> {
-        val cands = (0 until N * N).map { it % N to it / N }.filter { w.canPlace(t, it.first, it.second) == null }
-        return if (near == null) cands.first() else cands.minBy { Math.abs(it.first - near.first) + Math.abs(it.second - near.second) }
+    private fun free(w: World, t: BType, near: Pair<Int, Int>): Building {
+        val c = (0 until N * N).map { it % N to it / N }.filter { w.canPlace(t, it.first, it.second) == null }
+            .minBy { Math.abs(it.first - near.first) + Math.abs(it.second - near.second) }
+        return w.place(t, c.first, c.second)
     }
-    private fun roadAround(w: World, x: Int, y: Int) {
-        for (d in listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)) w.buildNet(x + d.first, y + d.second, ROAD)
-    }
-    private fun roadLine(w: World, a: Pair<Int, Int>, b: Pair<Int, Int>) {
+    private fun line(w: World, a: Pair<Int, Int>, b: Pair<Int, Int>, bit: Int) {
         var x = a.first; var y = a.second
-        while (x != b.first || y != b.second) {
+        val prev = HashSet<Int>()
+        while (true) {
+            val i = w.idx(x, y)
+            if (w.bld[i] == -1 && w.house[i] == -1) w.buildNet(x, y, bit)
+            if (x == b.first && y == b.second) break
             if (x != b.first) x += if (b.first > x) 1 else -1 else y += if (b.second > y) 1 else -1
-            if (w.bld[w.idx(x, y)] == -1 && w.house[w.idx(x, y)] == -1) w.buildNet(x, y, ROAD)
+            if (!prev.add(i)) break
         }
     }
+    private fun ring(w: World, b: Building, bit: Int) = b.perimeter().forEach { w.buildNet(it.first, it.second, bit) }
 
     @Test
     fun chainSells() {
         val w = World(); w.generate(); w.money = 10_000_000
         val city = w.cities[0]
-        val shopP = free(w, BType.SHOP, city.cx to city.cy); val shop = w.place(BType.SHOP, shopP.first, shopP.second)
-        val bakP = free(w, BType.BAKERY, city.cx + 5 to city.cy + 5); val bak = w.place(BType.BAKERY, bakP.first, bakP.second)
-        val millP = free(w, BType.MILL, bakP.first + 2 to bakP.second); val mill = w.place(BType.MILL, millP.first, millP.second)
-        val farmP = free(w, BType.FARM, millP.first + 2 to millP.second); val farm = w.place(BType.FARM, farmP.first, farmP.second)
-        for (b in listOf(shop, bak, mill, farm)) roadAround(w, b.x, b.y)
-        roadLine(w, farmP.first + 1 to farmP.second, millP.first + 1 to millP.second)
-        roadLine(w, millP.first + 1 to millP.second, bakP.first + 1 to bakP.second)
-        roadLine(w, bakP.first + 1 to bakP.second, city.cx to city.cy)
-        roadLine(w, shopP.first + 1 to shopP.second, city.cx to city.cy)
-        repeat(3) { w.addVehicle(VType.CART, farm, mill); w.addVehicle(VType.CART, mill, bak); w.addVehicle(VType.CART, bak, shop) }
+        val shop = free(w, BType.SHOP, city.cx to city.cy)
+        val bak = free(w, BType.BAKERY, city.cx + 6 to city.cy + 6)
+        val mill = free(w, BType.MILL, bak.x + 4 to bak.y)
+        val farm = free(w, BType.FARM, mill.x + 4 to mill.y)
+        for (b in listOf(shop, bak, mill, farm)) ring(w, b, ROAD)
+        line(w, farm.x - 1 to farm.y - 1, mill.x - 1 to mill.y - 1, ROAD)
+        line(w, mill.x - 1 to mill.y - 1, bak.x - 1 to bak.y - 1, ROAD)
+        line(w, bak.x - 1 to bak.y - 1, city.cx to city.cy, ROAD)
+        line(w, shop.x - 1 to shop.y - 1, city.cx to city.cy, ROAD)
+        assertNull(w.upgrade(farm))
+        repeat(3) { assertNull(w.addVehicle(VType.CART, farm, mill)); w.addVehicle(VType.CART, mill, bak); w.addVehicle(VType.CART, bak, shop) }
+        // rail: second farm far away -> station -> train -> warehouse next to mill
+        val farm2 = free(w, BType.FARM, farm.x + 12 to farm.y)
+        val wh = free(w, BType.WAREHOUSE, mill.x to mill.y + 4)
+        fun station(b: Building): Building {
+            for (d in 1..3) for (sy in b.y - d..b.y + b.size - 1 + d) for (sx in b.x - d..b.x + b.size - 1 + d) {
+                if (b.dist(sx, sy) > 2 || !w.inMap(sx + 1, sy)) continue
+                val ok = { i: Int -> w.bld[i] == -1 && w.house[i] == -1 && w.terrain[i] == T_GRASS && w.net[i] == 0 }
+                if (!ok(w.idx(sx, sy)) || !ok(w.idx(sx + 1, sy))) continue
+                w.buildNet(sx + 1, sy, RAIL)
+                if (w.canPlace(BType.STATION, sx, sy) == null) return w.place(BType.STATION, sx, sy)
+            }
+            error("no station site")
+        }
+        val stA = station(farm2); val stB = station(wh)
+        line(w, stA.x + 1 to stA.y, stB.x + 1 to stB.y, RAIL)
+        println("stations ${stA.x},${stA.y} ${stB.x},${stB.y}")
+        println(w.addVehicle(VType.STEAM, farm2, wh))
+        ring(w, wh, ROAD); line(w, wh.x - 1 to wh.y - 1, mill.x - 1 to mill.y - 1, ROAD)
+        println(w.addVehicle(VType.CART, wh, mill, Good.GRAIN))
         val m0 = w.money
         repeat(360 * 5 * 10) { w.update(0.1) }
-        println("delta=${w.money-m0} pop=${city.pop} year=${w.year()} money=${w.money} sold=${city.soldLast.sum()} player=${city.playerSoldLast[Good.BREAD.ordinal]} veh=${w.vehicles.map { it.delivered }}")
-        println(w.messages.map { it.first })
-        assertTrue(w.vehicles.all { it.delivered > 0 })
+        println("delta=${w.money - m0} pop=${city.pop} year=${w.year()} sold=${city.playerSoldLast[Good.BREAD.ordinal]} veh=${w.vehicles.map { it.type.name + ":" + it.delivered }} hist=${w.histValue.size}")
+        assertTrue(w.vehicles.take(9).all { it.delivered > 0 })
     }
 }

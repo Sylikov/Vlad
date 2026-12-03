@@ -2,6 +2,8 @@ package com.vlad.industry
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.Color
+import android.widget.ScrollView
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -56,13 +58,14 @@ class MainActivity : Activity() {
         val y = world.year()
         val types = BType.entries.filter { it.year <= y }
         val groups = listOf(Kind.RAW to "Добыча сырья", Kind.FACTORY to "Заводы", Kind.SHOP to "Торговля")
-        val labels = arrayOf("⛏ Добыча сырья", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Торговля")
+        val labels = arrayOf("⛏ Добыча сырья", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Торговля", "🚉 Логистика: склады и станции")
         show(dlg("Строительство").setItems(labels) { _, which ->
             val list = when (which) {
                 0 -> types.filter { it.kind == Kind.RAW }
                 1 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false }
                 2 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true }
-                else -> types.filter { it.kind == Kind.SHOP }
+                3 -> types.filter { it.kind == Kind.SHOP }
+                else -> types.filter { it.kind == Kind.WAREHOUSE || it.kind == Kind.STATION }
             }
             pickBuilding(list)
         })
@@ -73,23 +76,30 @@ class MainActivity : Activity() {
         val items = list.map { t ->
             val where = when (t.need) {
                 Need.FOREST_ADJ -> " [у леса]"; Need.ORE -> " [на руде]"; Need.COAL -> " [на угле]"
-                Need.SAND -> " [на песке]"; Need.OIL -> " [на нефти]"; Need.NEAR_CITY -> " [в городе]"; else -> ""
+                Need.SAND -> " [на песке]"; Need.OIL -> " [на нефти]"; Need.NEAR_CITY -> " [в городе]"; Need.RAIL_ADJ -> " [у рельсов]"; else -> ""
             }
-            "${t.icon} ${t.title} — ${fmt(t.cost)} \$$where\n    ${t.recipe()}\n    содержание ${fmt(t.upkeep)} \$/мес"
+            "${t.icon} ${t.title} ${t.size}×${t.size} — ${fmt(t.cost)} \$$where\n    ${t.recipe()}\n    содержание ${fmt(t.upkeep)} \$/мес"
         }.toTypedArray()
         show(dlg("Выберите здание").setItems(items) { _, w ->
             view.placeType = list[w]; view.tool = Tool.BUILD; view.routeFrom = null
         })
     }
 
-    fun vehicleDialog(from: Building, to: Building) {
+    fun pickGood(from: Building, to: Building) {
+        val goods = Good.entries.filter { world.accepts(to, it) && it.year <= world.year() }.sortedByDescending { from.stock[it.ordinal] }
+        if (goods.isEmpty()) { view.msg("❌ ${to.type.title} ничего не принимает"); return }
+        val items = goods.map { "${it.icon} ${it.title} (на складе ${from.stock[it.ordinal]})" }.toTypedArray()
+        show(dlg("Какой товар возить?").setItems(items) { _, k -> vehicleDialog(from, to, goods[k]) }
+            .setNegativeButton("Отмена") { _, _ -> view.routeFrom = null })
+    }
+
+    fun vehicleDialog(from: Building, to: Building, g: Good) {
         val list = VType.entries.filter { it.year <= world.year() }
         val items = list.map { v ->
             "${v.icon} ${v.title} — ${fmt(v.cost)} \$\n    ${if (v.net == ROAD) "по дороге" else "по рельсам"}, груз ${v.cap}, скорость ${v.speed}, ${v.upkeep} \$/мес"
         }.toTypedArray()
-        val g = from.type.output!!
         show(dlg("Транспорт: ${g.icon} ${g.title}\n${from.type.title} → ${to.type.title}").setItems(items) { _, w ->
-            val err = world.addVehicle(list[w], from, to)
+            val err = world.addVehicle(list[w], from, to, g)
             if (err != null) view.msg("❌ $err") else { view.msg("✅ Маршрут создан: ${list[w].title}"); view.routeFrom = null }
         }.setNegativeButton("Отмена") { _, _ -> view.routeFrom = null })
     }
@@ -114,19 +124,37 @@ class MainActivity : Activity() {
                 }
                 if (!any) sb.append("  пусто — привезите товары маршрутом с завода\n")
             }
+            Kind.WAREHOUSE -> {
+                sb.append("Склад:\n")
+                var any = false
+                for (g in Good.entries) if (b.stock[g.ordinal] > 0) { any = true; sb.append("  ${g.icon} ${g.title}: ${b.stock[g.ordinal]}/$WH_CAP\n") }
+                if (!any) sb.append("  пусто\n")
+            }
+            Kind.STATION -> {
+                val served = w.buildings.filter { it.owner == 0 && it !== b && it.dist(b.x, b.y) <= 2 }
+                sb.append("Обслуживает здания:\n")
+                for (s in served) sb.append("  ${s.type.icon} ${s.type.title}\n")
+                if (served.isEmpty()) sb.append("  нет зданий рядом\n")
+            }
             else -> {
+                if (b.size > 1) sb.append("Уровень: ${b.level}/$MAX_LEVEL (производство ×${b.level})\n")
+                if (b.type.kind != Kind.SHOP && w.stationsFor(b).isNotEmpty()) sb.append("🚉 Есть ж/д станция рядом\n")
                 sb.append("Произведено за прошлый месяц: ${b.producedLast}\n")
                 if (b.idleReason.isNotEmpty()) sb.append("Простой: ${b.idleReason}\n")
                 sb.append("\nСклад:\n")
-                for (inp in b.type.inputs) sb.append("  вход ${inp.g.icon} ${inp.g.title}: ${b.stock[inp.g.ordinal]}/$IN_CAP\n")
-                b.type.output?.let { sb.append("  выход ${it.icon} ${it.title}: ${b.stock[it.ordinal]}/$OUT_CAP\n") }
+                for (inp in b.type.inputs) sb.append("  вход ${inp.g.icon} ${inp.g.title}: ${b.stock[inp.g.ordinal]}/${b.capFor(inp.g)}\n")
+                b.type.output?.let { sb.append("  выход ${it.icon} ${it.title}: ${b.stock[it.ordinal]}/${b.capFor(it)}\n") }
             }
         }
         val vs = w.vehicles.filter { it.from === b || it.to === b }
         sb.append("\nТранспорт (${vs.size}):\n")
         for (v in vs) sb.append("  ${v.describe()}${if (v.stuck) " ⚠ нет пути" else ""}, перевезено ${v.delivered}\n")
-        sb.append("\nСодержание: ${fmt(b.type.upkeep)} \$/мес")
-        val d = dlg("${b.type.icon} ${b.type.title}").setMessage(sb).setPositiveButton("OK", null)
+        sb.append("\nСодержание: ${fmt(b.type.upkeep * b.level)} \$/мес")
+        val d = dlg("${b.type.icon} ${b.type.title}").setMessage(sb)
+        if (b.size > 1 && b.level < MAX_LEVEL) d.setPositiveButton("Улучшить ★ (${fmt(b.type.upgradeCost(b.level))} \$)") { _, _ ->
+            val err = w.upgrade(b); view.msg(err?.let { "❌ $it" } ?: "⬆ ${b.type.title}: уровень ${b.level}")
+        } else d.setPositiveButton("OK", null)
+        d
             .setNegativeButton("Снести") { _, _ -> demolishDialog(b) }
         if (vs.isNotEmpty()) d.setNeutralButton("Транспорт") { _, _ -> vehicleList(vs) }
         show(d)
@@ -142,7 +170,7 @@ class MainActivity : Activity() {
             val v = vs[k]
             show(dlg(v.describe()).setMessage("Вместимость ${v.type.cap}, скорость ${v.type.speed}, содержание ${v.type.upkeep} \$/мес.\nПеревезено всего: ${v.delivered}")
                 .setPositiveButton("Купить ещё такой (${fmt(v.type.cost)} \$)") { _, _ ->
-                    val err = world.addVehicle(v.type, v.from, v.to); view.msg(err?.let { "❌ $it" } ?: "✅ Куплен ${v.type.title}")
+                    val err = world.addVehicle(v.type, v.from, v.to, v.good); view.msg(err?.let { "❌ $it" } ?: "✅ Куплен ${v.type.title}")
                 }
                 .setNegativeButton("Продать (${fmt(v.type.cost * 3 / 10)} \$)") { _, _ -> world.sellVehicle(v); view.msg("Транспорт продан") }
                 .setNeutralButton("Закрыть", null))
@@ -169,26 +197,27 @@ class MainActivity : Activity() {
     }
 
     fun companyMenu() {
-        val items = arrayOf("📊 Финансовый отчёт", "🏦 Взять кредит 50 000 \$", "💸 Погасить кредит 50 000 \$", "🏆 Рейтинг компаний",
+        val items = arrayOf("📊 Финансовый отчёт", "📈 Графики и статистика", "🏦 Взять кредит 50 000 \$", "💸 Погасить кредит 50 000 \$", "🏆 Рейтинг компаний",
             "🚚 Весь транспорт", "💡 Технологии и изобретения", "❓ Справка", "💾 Сохранить", "🆕 Новая игра")
         show(dlg("Компания").setItems(items) { _, k ->
             when (k) {
                 0 -> financeDialog()
-                1 -> {
+                1 -> statsDialog()
+                2 -> {
                     if (world.loan + 50_000 > world.maxLoan) view.msg("❌ Банк отказал: лимит ${fmt(world.maxLoan)} \$")
                     else { world.loan += 50_000; world.money += 50_000; view.msg("🏦 Получен кредит 50 000 \$ (6% годовых)") }
                 }
-                2 -> {
+                3 -> {
                     val v = minOf(50_000L, world.loan)
                     if (v <= 0) view.msg("Кредита нет") else if (world.money < v) view.msg("❌ Недостаточно денег")
                     else { world.loan -= v; world.money -= v; view.msg("Погашено ${fmt(v)} \$") }
                 }
-                3 -> ratingDialog()
-                4 -> vehicleList(world.vehicles.toList())
-                5 -> techDialog()
-                6 -> helpDialog()
-                7 -> { save(); view.msg("💾 Сохранено") }
-                8 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
+                4 -> ratingDialog()
+                5 -> vehicleList(world.vehicles.toList())
+                6 -> techDialog()
+                7 -> helpDialog()
+                8 -> { save(); view.msg("💾 Сохранено") }
+                9 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
                     .setPositiveButton("Да") { _, _ -> restart() }.setNegativeButton("Нет", null))
             }
         })
@@ -216,6 +245,30 @@ class MainActivity : Activity() {
         sb.append("Цель: стоимость ${fmt(WIN_VALUE)} \$${if (w.won) " — ДОСТИГНУТА 🏆" else ""}\n\n")
         sb.append("Зданий: ${w.buildings.count { it.owner == 0 }}, транспорта: ${w.vehicles.size}")
         show(dlg("📊 Финансы").setMessage(sb).setPositiveButton("OK", null))
+    }
+
+    private fun statsDialog() {
+        val items = arrayOf("💰 Деньги и стоимость компании", "📊 Прибыль по месяцам", "🛒 Выручка от продаж", "🍞 Ваши продажи по товарам (прошлый месяц)", "🏙 Население городов", "🏭 Выпуск ваших заводов (прошлый месяц)")
+        show(dlg("📈 Графики").setItems(items) { _, k ->
+            val w = world
+            val chart = when (k) {
+                0 -> ChartView(this, listOf(Series("Деньги", Color.rgb(255, 202, 40), w.histMoney), Series("Капитал", Color.rgb(102, 187, 106), w.histValue)))
+                1 -> ChartView(this, listOf(Series("Прибыль", Color.rgb(66, 165, 245), w.histProfit)))
+                2 -> ChartView(this, listOf(Series("Выручка", Color.rgb(239, 83, 80), w.histSales)))
+                3 -> {
+                    val gs = Good.entries.filter { it.consumer && it.year <= w.year() }
+                    ChartView(this, listOf(Series("", Color.rgb(255, 167, 38), gs.map { g -> w.cities.sumOf { it.playerSoldLast[g.ordinal] }.toLong() })), gs.map { "${it.icon} ${it.title}" }, true)
+                }
+                4 -> ChartView(this, listOf(Series("", Color.rgb(171, 71, 188), w.cities.map { it.pop.toLong() })), w.cities.map { it.name }, true)
+                else -> {
+                    val bs = w.buildings.filter { it.owner == 0 && it.type.output != null }
+                    if (bs.isEmpty()) { view.msg("У вас пока нет заводов"); return@setItems }
+                    ChartView(this, listOf(Series("", Color.rgb(38, 166, 154), bs.map { it.producedLast.toLong() })), bs.map { "${it.type.icon} ${it.type.title}" }, true)
+                }
+            }
+            val sv = ScrollView(this); sv.addView(chart); sv.setPadding(16, 16, 16, 16)
+            show(dlg(items[k]).setView(sv).setPositiveButton("OK", null))
+        })
     }
 
     private fun ratingDialog() {
@@ -247,8 +300,11 @@ class MainActivity : Activity() {
             2. Постройте завод, который перерабатывает это сырьё (например: Ферма → Мельница → Пекарня).
             3. 🏪 Поставьте Универмаг в городе.
             4. 🛣 Проложите дорогу (или 🛤 рельсы), примыкающую к зданиям.
-            5. 🚚 Маршрут: нажмите отправителя, затем получателя и купите транспорт.
-            6. Горожане покупают товары в ваших магазинах. Цена растёт при дефиците и падает при избытке.
+            5. 🛤 Для поездов поставьте 🚉 станции у рельсов — поезд обслуживает здания в радиусе 2 клеток от станции.
+            📦 Склады принимают любые товары: через них удобно перегружать грузы с поездов на повозки.
+            ⬆ Заводы 2×2 можно улучшать до 3 уровня (кнопка в окне здания) — производство растёт.
+            6. 🚚 Маршрут: нажмите отправителя, затем получателя и купите транспорт.
+            7. Горожане покупают товары в ваших магазинах. Цена растёт при дефиците и падает при избытке.
 
             Простой пример цепочки: 🌾 Ферма → ⚙ Мельница → 🍞 Пекарня → 🏪 Универмаг.
 

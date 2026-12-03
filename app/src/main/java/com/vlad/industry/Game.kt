@@ -9,6 +9,9 @@ const val N = 56
 const val OUT_CAP = 60
 const val IN_CAP = 40
 const val SHOP_CAP = 80
+const val WH_CAP = 200
+const val MAX_LEVEL = 3
+const val HIST = 240
 const val ROAD = 1
 const val RAIL = 2
 const val ROAD_COST = 25
@@ -72,8 +75,8 @@ enum class Good(val title: String, val icon: String, val year: Int, val base: In
     PHONE("Мобильный телефон", "📱", 1995, 900, true, 1.8);
 }
 
-enum class Kind { RAW, FACTORY, SHOP }
-enum class Need { GRASS, FOREST_ADJ, ORE, COAL, SAND, OIL, NEAR_CITY }
+enum class Kind { RAW, FACTORY, SHOP, WAREHOUSE, STATION }
+enum class Need { GRASS, FOREST_ADJ, ORE, COAL, SAND, OIL, NEAR_CITY, RAIL_ADJ }
 class Inp(val g: Good, val n: Int)
 
 private fun c(v: Long) = v.toInt()
@@ -111,10 +114,17 @@ enum class BType(
     PC_F("Компьютерный завод", "💻", 200000, 2500, Kind.FACTORY, Need.GRASS, listOf(Inp(Good.ELECTRONICS, 2), Inp(Good.PLASTIC, 1)), Good.COMPUTER, 1, 2, 1980, c(0xFF4DB6ACu.toLong())),
     PHONE_F("Завод мобильных телефонов", "📱", 180000, 2200, Kind.FACTORY, Need.GRASS, listOf(Inp(Good.ELECTRONICS, 1), Inp(Good.PLASTIC, 1)), Good.PHONE, 1, 1, 1995, c(0xFF9575CDu.toLong())),
 
-    SHOP("Универмаг", "🏪", 10000, 150, Kind.SHOP, Need.NEAR_CITY, listOf(), null, 0, 1, 1900, c(0xFF42A5F5u.toLong()));
+    SHOP("Универмаг", "🏪", 10000, 150, Kind.SHOP, Need.NEAR_CITY, listOf(), null, 0, 1, 1900, c(0xFF42A5F5u.toLong())),
+    WAREHOUSE("Склад", "📦", 8000, 100, Kind.WAREHOUSE, Need.GRASS, listOf(), null, 0, 1, 1900, c(0xFFFFB74Du.toLong())),
+    STATION("Ж/д станция", "🚉", 5000, 80, Kind.STATION, Need.RAIL_ADJ, listOf(), null, 0, 1, 1900, c(0xFF8D6E63u.toLong()));
+
+    val size get() = if (kind == Kind.RAW || kind == Kind.FACTORY) 2 else 1
+    fun upgradeCost(level: Int) = cost * 6 / 10 * level
 
     fun recipe(): String {
         if (kind == Kind.SHOP) return "продаёт потребительские товары горожанам"
+        if (kind == Kind.WAREHOUSE) return "хранит любые товары (до $WH_CAP каждого) для перевалки"
+        if (kind == Kind.STATION) return "поезда грузятся у зданий в радиусе 2 клеток от станции"
         val o = "${output!!.icon} ${output.title} ×$outQty"
         val t = if (cycle == 1) "в день" else "за $cycle дн."
         if (inputs.isEmpty()) return "$o $t"
@@ -143,7 +153,21 @@ class City(val name: String, val cx: Int, val cy: Int, var pop: Int) {
 }
 
 class Building(val id: Int, val type: BType, val x: Int, val y: Int, val owner: Int) {
+    val size = type.size
+    var level = 1
     val stock = IntArray(Good.entries.size)
+    fun tiles(): List<Pair<Int, Int>> = (0 until size).flatMap { dy -> (0 until size).map { dx -> (x + dx) to (y + dy) } }
+    fun perimeter(): List<Pair<Int, Int>> {
+        val r = ArrayList<Pair<Int, Int>>()
+        for (k in 0 until size) { r.add(x + k to y - 1); r.add(x + k to y + size); r.add(x - 1 to y + k); r.add(x + size to y + k) }
+        return r.filter { it.first in 0 until N && it.second in 0 until N }
+    }
+    fun dist(px: Int, py: Int) = max(max(x - px, px - (x + size - 1)), max(y - py, py - (y + size - 1))).coerceAtLeast(0)
+    fun capFor(g: Good): Int = when (type.kind) {
+        Kind.SHOP -> SHOP_CAP
+        Kind.WAREHOUSE -> WH_CAP
+        else -> if (g == type.output) OUT_CAP * level else IN_CAP * level
+    }
     var progress = 0
     var city = -1
     var revMonth = 0L
@@ -199,6 +223,10 @@ class World {
     val fin = LongArray(5)
     val finLast = LongArray(5)
     val messages = ArrayList<Pair<String, Long>>()
+    val histMoney = ArrayList<Long>()
+    val histValue = ArrayList<Long>()
+    val histProfit = ArrayList<Long>()
+    val histSales = ArrayList<Long>()
 
     fun year() = START_YEAR + day / 360
     fun dateStr() = "${day % 30 + 1} ${MONTHS[(day % 360) / 30]} ${year()}"
@@ -323,24 +351,25 @@ class World {
 
     // ---------------- Construction ----------------
     fun canPlace(t: BType, x: Int, y: Int): String? {
-        if (!inMap(x, y)) return "За пределами карты"
-        val i = idx(x, y)
-        if (bld[i] != -1 || house[i] != -1) return "Клетка занята"
-        if (net[i] != 0) return "Здесь дорога или рельсы"
-        if (terrain[i] == T_WATER) return "Нельзя строить на воде"
-        if (terrain[i] == T_FOREST && t.need != Need.FOREST_ADJ) return "Сначала вырубите лес (снос)"
-        if (terrain[i] == T_FOREST) return "Ставьте рядом с лесом, а не в лесу"
+        val sz = t.size
+        val probe = Building(0, t, x, y, 0)
+        for ((tx, ty) in probe.tiles()) {
+            if (!inMap(tx, ty)) return "За пределами карты"
+            val i = idx(tx, ty)
+            if (bld[i] != -1 || house[i] != -1) return "Место занято (здание ${sz}×${sz})"
+            if (net[i] != 0) return "Здесь дорога или рельсы"
+            if (terrain[i] == T_WATER) return "Нельзя строить на воде"
+            if (terrain[i] == T_FOREST) return if (t.need == Need.FOREST_ADJ) "Ставьте рядом с лесом, а не в лесу" else "Сначала вырубите лес (снос)"
+        }
+        fun anyDep(d: Int) = probe.tiles().any { deposit[idx(it.first, it.second)] == d }
         when (t.need) {
-            Need.FOREST_ADJ -> {
-                var f = 0
-                for (dy in -1..1) for (dx in -1..1) if (inMap(x + dx, y + dy) && terrain[idx(x + dx, y + dy)] == T_FOREST) f++
-                if (f == 0) return "Нужен лес рядом"
-            }
-            Need.ORE -> if (deposit[i] != D_ORE) return "Нужно месторождение руды"
-            Need.COAL -> if (deposit[i] != D_COAL) return "Нужно месторождение угля"
-            Need.SAND -> if (deposit[i] != D_SAND) return "Нужно месторождение песка"
-            Need.OIL -> if (deposit[i] != D_OIL) return "Нужно месторождение нефти"
+            Need.FOREST_ADJ -> if (probe.perimeter().none { terrain[idx(it.first, it.second)] == T_FOREST }) return "Нужен лес рядом"
+            Need.ORE -> if (!anyDep(D_ORE)) return "Нужно месторождение руды"
+            Need.COAL -> if (!anyDep(D_COAL)) return "Нужно месторождение угля"
+            Need.SAND -> if (!anyDep(D_SAND)) return "Нужно месторождение песка"
+            Need.OIL -> if (!anyDep(D_OIL)) return "Нужно месторождение нефти"
             Need.NEAR_CITY -> if (cityNear(x, y) < 0) return "Магазин нужно ставить в городе"
+            Need.RAIL_ADJ -> if (probe.perimeter().none { net[idx(it.first, it.second)] and RAIL != 0 }) return "Станция должна примыкать к рельсам"
             Need.GRASS -> {}
         }
         if (t.kind != Kind.SHOP && t.kind != Kind.RAW && cityNear(x, y) >= 0) {
@@ -354,7 +383,8 @@ class World {
         val b = Building(nextId++, t, x, y, owner)
         if (t.kind == Kind.SHOP) b.city = cityNear(x, y)
         buildings.add(b); bById[b.id] = b
-        bld[idx(x, y)] = b.id
+        for ((tx, ty) in b.tiles()) bld[idx(tx, ty)] = b.id
+        if (t.kind == Kind.STATION) netVersion++
         if (owner == 0) spend(t.cost.toLong(), F_BUILD)
         return b
     }
@@ -363,8 +393,18 @@ class World {
         val vs = vehicles.filter { it.from === b || it.to === b }
         for (v in vs) sellVehicle(v)
         buildings.remove(b); bById.remove(b.id)
-        bld[idx(b.x, b.y)] = -1
+        for ((tx, ty) in b.tiles()) bld[idx(tx, ty)] = -1
         if (b.owner == 0) earn(b.type.cost / 4L, F_BUILD)
+        if (b.type.kind == Kind.STATION) netVersion++
+    }
+
+    fun upgrade(b: Building): String? {
+        if (b.size < 2) return "Это здание нельзя улучшить"
+        if (b.level >= MAX_LEVEL) return "Максимальный уровень"
+        val cost = b.type.upgradeCost(b.level).toLong()
+        if (money < cost) return "Недостаточно денег"
+        spend(cost, F_BUILD); b.level++
+        return null
     }
 
     fun sellVehicle(v: Vehicle) {
@@ -409,8 +449,8 @@ class World {
     fun findPath(a: Building, b: Building, bit: Int): IntArray? {
         val prev = IntArray(N * N) { -2 }
         val q = ArrayDeque<Int>()
-        for (n in neighbors4(a.x, a.y)) if (net[n] and bit != 0) { prev[n] = -1; q.add(n) }
-        val targets = neighbors4(b.x, b.y).filter { net[it] and bit != 0 }.toHashSet()
+        for (n in endpoints(a, bit)) if (prev[n] == -2) { prev[n] = -1; q.add(n) }
+        val targets = endpoints(b, bit).toHashSet()
         if (targets.isEmpty() || q.isEmpty()) return null
         while (q.isNotEmpty()) {
             val cur = q.removeFirst()
@@ -426,16 +466,26 @@ class World {
         return null
     }
 
+    /** Network tiles where vehicles of given network serve the building. Trains need a station within 2 tiles. */
+    fun endpoints(b: Building, bit: Int): List<Int> {
+        if (bit == ROAD || b.type.kind == Kind.STATION) return b.perimeter().map { idx(it.first, it.second) }.filter { net[it] and bit != 0 }
+        return stationsFor(b).flatMap { endpoints(it, RAIL) }
+    }
+
+    fun stationsFor(b: Building) = buildings.filter { it.type.kind == Kind.STATION && it.owner == 0 && b.dist(it.x, it.y) <= 2 }
+
     fun accepts(b: Building, g: Good): Boolean = when (b.type.kind) {
         Kind.SHOP -> g.consumer
         Kind.FACTORY -> b.type.inputs.any { it.g == g }
-        Kind.RAW -> false
+        Kind.WAREHOUSE -> true
+        else -> false
     }
 
-    fun addVehicle(vt: VType, from: Building, to: Building): String? {
-        val g = from.type.output ?: return "Здание ничего не производит"
+    fun addVehicle(vt: VType, from: Building, to: Building, good: Good? = null): String? {
+        val g = good ?: from.type.output ?: return "Здание ничего не производит"
         if (!accepts(to, g)) return "${to.type.title} не принимает ${g.title}"
-        val p = findPath(from, to, vt.net) ?: return if (vt.net == ROAD) "Нет дороги между зданиями (дорога должна примыкать к обоим)" else "Нет рельсов между зданиями (рельсы должны примыкать к обоим)"
+        val p = findPath(from, to, vt.net) ?: return if (vt.net == ROAD) "Нет дороги между зданиями (дорога должна примыкать к обоим)"
+            else "Нет рельсового пути: у обоих зданий нужна 🚉 станция (в радиусе 2 клеток), соединённая рельсами"
         if (money < vt.cost) return "Недостаточно денег"
         spend(vt.cost.toLong(), F_TRANSPORT)
         val v = Vehicle(nextId++, vt, from, to, g)
@@ -481,7 +531,7 @@ class World {
             VState.UNLOAD -> {
                 v.wait += dt
                 if (v.wait >= 1.0) {
-                    val cap = if (v.to.type.kind == Kind.SHOP) SHOP_CAP else IN_CAP
+                    val cap = v.to.capFor(v.good)
                     val put = max(0, min(v.cargo, cap - v.to.stock[v.good.ordinal]))
                     v.to.stock[v.good.ordinal] += put; v.cargo -= put; v.delivered += put
                     if (v.cargo == 0 || v.wait >= 4.0) { v.state = VState.BACK; v.wait = 0.0 }
@@ -505,15 +555,16 @@ class World {
     private fun produce(b: Building) {
         val t = b.type
         val out = t.output ?: return
-        if (b.stock[out.ordinal] + t.outQty > OUT_CAP) { b.idleReason = "склад продукции полон"; return }
-        for (inp in t.inputs) if (b.stock[inp.g.ordinal] < inp.n) { b.idleReason = "не хватает: ${inp.g.title}"; return }
+        val lv = b.level
+        if (b.stock[out.ordinal] + t.outQty * lv > b.capFor(out)) { b.idleReason = "склад продукции полон"; return }
+        for (inp in t.inputs) if (b.stock[inp.g.ordinal] < inp.n * lv) { b.idleReason = "не хватает: ${inp.g.title}"; return }
         b.idleReason = ""
         b.progress++
         if (b.progress >= t.cycle) {
             b.progress = 0
-            for (inp in t.inputs) b.stock[inp.g.ordinal] -= inp.n
-            b.stock[out.ordinal] += t.outQty
-            b.producedMonth += t.outQty
+            for (inp in t.inputs) b.stock[inp.g.ordinal] -= inp.n * lv
+            b.stock[out.ordinal] += t.outQty * lv
+            b.producedMonth += t.outQty * lv
         }
     }
 
@@ -557,7 +608,7 @@ class World {
     }
 
     private fun monthEnd() {
-        for (b in buildings) if (b.owner == 0) spend(b.type.upkeep.toLong(), F_UPKEEP)
+        for (b in buildings) if (b.owner == 0) spend(b.type.upkeep.toLong() * b.level, F_UPKEEP)
         for (v in vehicles) spend(v.type.upkeep.toLong(), F_TRANSPORT)
         if (loan > 0) spend(loan * 6 / 100 / 12, F_INTEREST)
         for (b in buildings) { b.revLast = b.revMonth; b.revMonth = 0; b.producedLast = b.producedMonth; b.producedMonth = 0 }
@@ -573,6 +624,9 @@ class World {
         }
         aiMonth()
         for (i in fin.indices) { finLast[i] = fin[i]; fin[i] = 0 }
+        fun push(l: ArrayList<Long>, v: Long) { l.add(v); if (l.size > HIST) l.removeAt(0) }
+        push(histMoney, money); push(histValue, companyValue())
+        push(histProfit, finLast.sum()); push(histSales, finLast[F_SALES])
         if (money < 0) {
             redFlags++
             if (redFlags == 1) notify("⚠ Баланс отрицательный! Возьмите кредит или сократите расходы.")
@@ -612,7 +666,7 @@ class World {
         for (v in VType.entries) if (v.year == y) notify("🚦 Новый транспорт: ${v.icon} ${v.title}")
     }
 
-    fun assets(): Long = buildings.filter { it.owner == 0 }.sumOf { it.type.cost / 2L } + vehicles.sumOf { it.type.cost / 2L }
+    fun assets(): Long = buildings.filter { it.owner == 0 }.sumOf { (it.type.cost + (1 until it.level).sumOf { l -> it.type.upgradeCost(l) }) / 2L } + vehicles.sumOf { it.type.cost / 2L }
     fun companyValue(): Long = money - loan + assets()
     fun aiValue(k: Int): Long = companies[k].money + buildings.count { it.owner == k + 1 } * 25_000L + companies[k].goods.size * 40_000L
 }
