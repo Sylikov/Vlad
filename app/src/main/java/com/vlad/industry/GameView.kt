@@ -439,7 +439,7 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.RAIL -> "Ведите пальцем, чтобы прокладывать рельсы (${RAIL_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.BUILD -> placeType?.let { "Нажмите на клетку — появится предпросмотр ${it.icon} ${it.title}; нажмите ещё раз, чтобы построить" } ?: "Выберите здание"
             Tool.ROUTE -> if (routeStops.isNotEmpty()) "Остановки: " + routeStops.joinToString(" → ") { it.type.icon } + ". Нажмите следующее здание или первую остановку, чтобы завершить" else if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ" + (routeFrom!!.type.output?.let { " для «${it.title}»" } ?: "")
-            Tool.BULLDOZE -> "Снос: нажмите на дорогу, рельсы, лес или своё здание"
+            Tool.BULLDOZE -> "Снос: дорога, рельсы, лес, своё здание или городской дом (платно, освобождает участок)"
             else -> ""
         }
         text.textSize = 12 * dens

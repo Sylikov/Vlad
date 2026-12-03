@@ -282,13 +282,21 @@ class MainActivity : Activity() {
             Kind.SHOP -> {
                 val city = if (b.city >= 0) w.cities[b.city] else null
                 val homes = w.catchment(b)
-                sb.append("Город: ${city?.name ?: "—"}\nОхват: $homes домов в радиусе $SHOP_R клеток\nВыручка за прошлый месяц: ${fmt(b.revLast)} \$\nВ этом месяце: ${fmt(b.revMonth)} \$\n\nСклад:\n")
+                sb.append("Город: ${city?.name ?: "—"} · охват $homes домов (радиус $SHOP_R)\nВыручка: ${fmt(b.revLast)} \$ за прошлый месяц, ${fmt(b.revMonth)} \$ в этом\n")
+                sb.append("\nТовар · цена · склад · продано/спрос в месяц\n")
                 var any = false
-                for (g in Good.entries) if (b.stock[g.ordinal] > 0) {
+                for (g in b.type.sells) if (g.consumer && w.goodAvail(g)) {
+                    val o = g.ordinal
+                    val dem = w.zoneDemand(b, g).toInt()
+                    if (b.stock[o] == 0 && b.soldL[o] == 0 && dem < 1) continue
                     any = true
-                    sb.append("  ${g.icon} ${g.title}: ${b.stock[g.ordinal]} шт. по ${city?.price(g) ?: g.base} \$\n")
+                    val price = ((city?.price(g) ?: g.base) * b.pm[o]).toInt()
+                    sb.append("${g.icon} ${g.title} · $price \$ (${pct(b.pm[o])}) · ${b.stock[o]} шт · ${b.soldL[o]}/$dem")
+                    if (b.emptyL[o] > 3) sb.append(" · ⚠ нет в наличии ${b.emptyL[o]} дн.")
+                    sb.append("\n")
                 }
-                if (!any) sb.append("  пусто — привезите товары маршрутом с завода\n")
+                if (!any) sb.append("  нет спроса или товаров — привезите товары маршрутом с завода\n")
+                sb.append("\nСпрос — сколько купят жители зоны охвата по рыночной цене. Чтобы его закрыть, везите примерно столько же в месяц. Ниже цена — больше покупателей и они уходят от конкурентов.\n")
             }
             Kind.WAREHOUSE -> {
                 sb.append("Склад:\n")
@@ -332,7 +340,7 @@ class MainActivity : Activity() {
         if (b.type.kind == Kind.SHOP) {
             sb.append("\nРеклама: ${if (b.ad == 0) "нет" else "уровень ${b.ad} (${400 * b.ad} \$/мес)"}")
             d.setMessage(sb)
-            d.setPositiveButton("💲 Цены и реклама") { _, _ -> shopPrices(b) }
+            d.setPositiveButton("💲 Цены") { _, _ -> shopPrices(b) }
         }
         d.setNegativeButton("Снести") { _, _ -> demolishDialog(b) }
         if (vs.isNotEmpty()) d.setNeutralButton("Транспорт") { _, _ -> vehicleList(vs) }
@@ -357,7 +365,7 @@ class MainActivity : Activity() {
                 show(dlg("Реклама магазина (покупатели чаще выбирают ваш магазин)").setItems(lv) { _, a -> b.ad = a; view.msg("📣 Реклама: ${lv[a]}") })
             } else {
                 val g = goods[k - 1]
-                val lv = doubleArrayOf(0.7, 0.85, 1.0, 1.15, 1.3, 1.5)
+                val lv = doubleArrayOf(0.6, 0.7, 0.8, 0.9, 0.95, 1.0, 1.05, 1.1, 1.2, 1.35, 1.5)
                 val names = lv.map { m -> "${(c.price(g) * m).toInt()} \$ (${pct(m)})" + when { m < 0.9 -> " — больше покупателей"; m > 1.2 -> " — меньше покупателей"; else -> "" } }.toTypedArray()
                 show(dlg("${g.icon} ${g.title}: цена").setItems(names) { _, a -> b.pm[g.ordinal] = lv[a]; view.msg("💲 ${g.title}: ${names[a]}"); shopPrices(b) })
             }

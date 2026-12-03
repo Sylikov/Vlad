@@ -247,6 +247,11 @@ class Building(val id: Int, val type: BType, val x: Int, val y: Int, var owner: 
     var progress = 0
     var city = -1
     var revMonth = 0L
+    val soldM = IntArray(Good.entries.size)
+    val soldL = IntArray(Good.entries.size)
+    /** Days in the month a good was out of stock while customers wanted it. */
+    val emptyM = IntArray(Good.entries.size)
+    val emptyL = IntArray(Good.entries.size)
     var revLast = 0L
     var producedMonth = 0
     var producedLast = 0
@@ -297,6 +302,8 @@ class World {
     val deposit = IntArray(N * N)
     /** Soil fertility / deposit richness in percent (50..160). */
     val rich = IntArray(N * N) { 100 }
+    /** Day until which the city won't rebuild a lot (after the player demolished a house). */
+    val lotUntil = IntArray(N * N)
 
     /** Distance (Chebyshev) from the tile to the nearest city centre. */
     fun cityDist(x: Int, y: Int): Int = cities.minOfOrNull { max(abs(it.cx - x), abs(it.cy - y)) } ?: 99
@@ -556,10 +563,9 @@ class World {
         val names = mutableListOf("Новоград", "Заречье", "Сталинск", "Береговой", "Каменск", "Светлогорск", "Озёрск", "Дубров").shuffled(rnd)
         var tries = 0
         val names2 = names + listOf("Гранитный", "Солнечный", "Ветрогорск", "Приречье")
-        var minDist = (N / 3.2).toInt()
+        val minDist = 25
         while (cities.size < numCities && tries < 6000) {
             tries++
-            if (tries % 1500 == 0) minDist--
             val x = 4 + rnd.nextInt(N - 8); val y = 4 + rnd.nextInt(N - 8)
             if (cities.any { max(abs(it.cx - x), abs(it.cy - y)) < minDist }) continue
             var water = false
@@ -647,7 +653,7 @@ class World {
         for (y in c.cy - R..c.cy + R) for (x in c.cx - R..c.cx + R) {
             if (!inMap(x, y)) continue
             val i = idx(x, y)
-            if (house[i] != -1 || net[i] != 0 || bld[i] != -1 || field[i] != -1 || terrain[i] == T_WATER) continue
+            if (house[i] != -1 || net[i] != 0 || bld[i] != -1 || field[i] != -1 || terrain[i] == T_WATER || lotUntil[i] > day) continue
             if (cityOwner(x, y) != ci) continue
             val d = max(abs(x - c.cx), abs(y - c.cy))
             val road = neighbors4(x, y).any { net[it] and ROAD != 0 }
@@ -676,6 +682,16 @@ class World {
         val c = cities.getOrNull(b.city) ?: return 0
         if (c.homesStamp != day / 30) refreshHomes(b.city)
         return c.homes.count { max(abs(it % N - b.x), abs(it / N - b.y)) <= SHOP_R }
+    }
+
+    /** Monthly demand for a good from the houses within a shop's reach (at market price). */
+    fun zoneDemand(b: Building, g: Good): Double {
+        val c = cities.getOrNull(b.city) ?: return 0.0
+        if (c.homesStamp != day / 30) refreshHomes(b.city)
+        if (c.homes.isEmpty()) return 0.0
+        var sum = 0.0
+        for (k in c.homes.indices) if (max(abs(c.homes[k] % N - b.x), abs(c.homes[k] / N - b.y)) <= SHOP_R) sum += districtMult(g, c.rich[k])
+        return c.monthlyDemand(g) * sum / c.homes.size
     }
 
     /** Which city a tile belongs to (nearest centre within its radius). */
@@ -808,7 +824,17 @@ class World {
     fun bulldoze(x: Int, y: Int): String? {
         if (!inMap(x, y)) return null
         val i = idx(x, y)
-        if (house[i] != -1) return "Нельзя сносить жилые дома"
+        if (house[i] != -1) {
+            val c = cities[house[i]]
+            if (max(abs(x - c.cx), abs(y - c.cy)) <= 1 && (x - c.cx) == (y - c.cy)) return "Ратушу, церковь и площадь снести нельзя"
+            val rich = max(abs(x - c.cx), abs(y - c.cy)) <= coreR(c)
+            val cost = (if (rich) 6000L else 2500L) * (if (year() >= 1950) 2 else 1)
+            if (money < cost) return "Снос дома стоит ${fmt(cost)} \$ — недостаточно денег"
+            spend(cost, F_BUILD)
+            house[i] = -1; c.pop = max(500, c.pop - 110); c.homesStamp = -1
+            lotUntil[i] = day + 180 // the city will not rebuild this lot for half a year
+            return null
+        }
         if (net[i] != 0) {
             if (net[i] and RAIL != 0) net[i] = net[i] and RAIL.inv() else net[i] = 0
             netVersion++
@@ -1030,6 +1056,7 @@ class World {
             for (g in Good.entries) {
                 if (!g.consumer || !goodAvail(g)) continue
                 val o = g.ordinal
+                for (sb in shops) if (sb.stock[o] == 0 && g in sb.type.sells) sb.emptyM[o]++
                 fun has(it: Building) = it.stock[o] > 0 && g in it.type.sells
                 val sellers = shops.filter { has(it) }
                 // price elasticity: the cheapest offer sets how many people buy at all
@@ -1056,16 +1083,16 @@ class World {
                 while (c.acc[o] >= 1.0) {
                     val live = sellers.filter { has(it) }
                     if (live.isEmpty()) break
-                    fun wt(b: Building) = (b.type.appeal + 0.6 * b.ad) * Math.pow(b.pm[o], -3.0) * (0.15 + (reach[b] ?: 0.0))
+                    fun wt(b: Building) = (b.type.appeal + 0.6 * b.ad) * Math.pow(b.pm[o], -5.0) * (0.15 + (reach[b] ?: 0.0))
                     val tw = live.sumOf { wt(it) }
                     var pick = rnd.nextDouble() * tw
                     var s = live.last()
                     for (cand in live) { pick -= wt(cand); if (pick <= 0) { s = cand; break } }
                     val price = (c.price(g) * s.pm[o]).toLong()
                     if (s.owner == 0) {
-                        s.stock[o]--; earn(price, F_SALES); s.revMonth += price; s.revToday += price; c.playerSoldMonth[o]++
+                        s.soldM[o]++; s.stock[o]--; earn(price, F_SALES); s.revMonth += price; s.revToday += price; c.playerSoldMonth[o]++
                     } else {
-                        val co = companies[s.owner - 1]; s.stock[o]--; co.money += price; co.profitMonth += price
+                        val co = companies[s.owner - 1]; s.soldM[o]++; s.stock[o]--; co.money += price; co.profitMonth += price
                     }
                     c.soldMonth[o]++
                     c.acc[o] -= 1.0
@@ -1098,7 +1125,7 @@ class World {
         undo.clear()
         updateEra()
         if (loan > 0) spend(loan * loanRate / 100 / 12, F_INTEREST)
-        for (b in buildings) { b.revLast = b.revMonth; b.revMonth = 0; b.producedLast = b.producedMonth; b.producedMonth = 0 }
+        for (b in buildings) { b.revLast = b.revMonth; b.revMonth = 0; b.soldM.copyInto(b.soldL); b.soldM.fill(0); b.emptyM.copyInto(b.emptyL); b.emptyM.fill(0); b.producedLast = b.producedMonth; b.producedMonth = 0 }
         for ((ci, c) in cities.withIndex()) {
             val avail = Good.entries.filter { it.consumer && goodAvail(it) }
             val supplied = avail.count { c.soldMonth[it.ordinal] > 0 }.toDouble() / avail.size
