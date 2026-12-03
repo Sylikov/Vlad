@@ -1,0 +1,101 @@
+package com.vlad.industry
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+object Save {
+    private fun ints(a: IntArray) = a.joinToString(",")
+    private fun parseInts(s: String, into: IntArray) {
+        val p = s.split(","); for (i in into.indices) into[i] = p[i].toInt()
+    }
+
+    fun toJson(w: World): String {
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("terrain", ints(w.terrain)); o.put("deposit", ints(w.deposit))
+        o.put("net", ints(w.net)); o.put("house", ints(w.house))
+        o.put("money", w.money); o.put("loan", w.loan); o.put("day", w.day)
+        o.put("nextId", w.nextId); o.put("won", w.won); o.put("redFlags", w.redFlags)
+        o.put("finLast", JSONArray(w.finLast.toList()))
+        val cs = JSONArray()
+        for (c in w.cities) {
+            val j = JSONObject()
+            j.put("name", c.name); j.put("x", c.cx); j.put("y", c.cy); j.put("pop", c.pop)
+            j.put("pm", JSONArray(c.priceMult.toList()))
+            j.put("sl", JSONArray(c.soldLast.toList())); j.put("psl", JSONArray(c.playerSoldLast.toList()))
+            cs.put(j)
+        }
+        o.put("cities", cs)
+        val bs = JSONArray()
+        for (b in w.buildings) {
+            val j = JSONObject()
+            j.put("id", b.id); j.put("t", b.type.name); j.put("x", b.x); j.put("y", b.y); j.put("o", b.owner)
+            j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
+            bs.put(j)
+        }
+        o.put("buildings", bs)
+        val vs = JSONArray()
+        for (v in w.vehicles) {
+            val j = JSONObject()
+            j.put("id", v.id); j.put("t", v.type.name); j.put("f", v.from.id); j.put("to", v.to.id)
+            j.put("g", v.good.name); j.put("c", v.cargo); j.put("d", v.delivered)
+            vs.put(j)
+        }
+        o.put("vehicles", vs)
+        val co = JSONArray()
+        for (c in w.companies) {
+            val j = JSONObject()
+            j.put("name", c.name); j.put("color", c.color); j.put("money", c.money); j.put("pl", c.profitLast)
+            j.put("goods", JSONArray(c.goods.map { it.name }))
+            co.put(j)
+        }
+        o.put("companies", co)
+        return o.toString()
+    }
+
+    fun fromJson(s: String): World {
+        val o = JSONObject(s)
+        val w = World()
+        parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit)
+        parseInts(o.getString("net"), w.net); parseInts(o.getString("house"), w.house)
+        w.money = o.getLong("money"); w.loan = o.getLong("loan"); w.day = o.getInt("day")
+        w.nextId = o.getInt("nextId"); w.won = o.optBoolean("won"); w.redFlags = o.optInt("redFlags")
+        o.optJSONArray("finLast")?.let { a -> for (i in 0 until a.length()) w.finLast[i] = a.getLong(i) }
+        val cs = o.getJSONArray("cities")
+        for (i in 0 until cs.length()) {
+            val j = cs.getJSONObject(i)
+            val c = City(j.getString("name"), j.getInt("x"), j.getInt("y"), j.getInt("pop"))
+            val pm = j.getJSONArray("pm"); for (k in 0 until minOf(pm.length(), c.priceMult.size)) c.priceMult[k] = pm.getDouble(k)
+            val sl = j.getJSONArray("sl"); for (k in 0 until minOf(sl.length(), c.soldLast.size)) c.soldLast[k] = sl.getInt(k)
+            val psl = j.getJSONArray("psl"); for (k in 0 until minOf(psl.length(), c.playerSoldLast.size)) c.playerSoldLast[k] = psl.getInt(k)
+            w.cities.add(c)
+        }
+        val bs = o.getJSONArray("buildings")
+        for (i in 0 until bs.length()) {
+            val j = bs.getJSONObject(i)
+            val b = Building(j.getInt("id"), BType.valueOf(j.getString("t")), j.getInt("x"), j.getInt("y"), j.getInt("o"))
+            b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
+            b.revLast = j.optLong("rl"); b.producedLast = j.optInt("pl")
+            if (b.type.kind == Kind.SHOP) b.city = w.cityNear(b.x, b.y)
+            w.buildings.add(b); w.bById[b.id] = b; w.bld[w.idx(b.x, b.y)] = b.id
+        }
+        val vs = o.getJSONArray("vehicles")
+        for (i in 0 until vs.length()) {
+            val j = vs.getJSONObject(i)
+            val f = w.bById[j.getInt("f")] ?: continue
+            val t = w.bById[j.getInt("to")] ?: continue
+            val v = Vehicle(j.getInt("id"), VType.valueOf(j.getString("t")), f, t, Good.valueOf(j.getString("g")))
+            v.cargo = j.getInt("c"); v.delivered = j.optInt("d")
+            w.vehicles.add(v)
+        }
+        val co = o.getJSONArray("companies")
+        for (i in 0 until co.length()) {
+            val j = co.getJSONObject(i)
+            val c = Company(j.getString("name"), j.getInt("color"))
+            c.money = j.getLong("money"); c.profitLast = j.optLong("pl")
+            val g = j.getJSONArray("goods"); for (k in 0 until g.length()) c.goods.add(Good.valueOf(g.getString(k)))
+            w.companies.add(c)
+        }
+        return w
+    }
+}

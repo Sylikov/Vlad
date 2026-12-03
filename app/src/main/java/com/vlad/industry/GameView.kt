@@ -1,0 +1,455 @@
+package com.vlad.industry
+
+import android.annotation.SuppressLint
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+enum class Tool(val icon: String, val label: String) {
+    INFO("🔍", "Инфо"), ROAD("🛣", "Дорога"), RAIL("🛤", "Рельсы"), BUILD("🏗", "Строить"),
+    ROUTE("🚚", "Маршрут"), BULLDOZE("💥", "Снос"), MENU("📊", "Компания"), SPEED("⏯", "Скорость")
+}
+
+@SuppressLint("ViewConstructor")
+class GameView(private val act: MainActivity) : View(act) {
+    var world: World = act.world
+    private val TW = 64f
+    private val TH = 32f
+    private var camX = 0f
+    private var camY = 0f
+    private var zoom = 1f
+    var tool = Tool.INFO
+    var placeType: BType? = null
+    var routeFrom: Building? = null
+    var speedIdx = 1
+    private val speeds = intArrayOf(0, 1, 2, 4)
+    private val dens = resources.displayMetrics.density
+    private val topH = 34 * dens
+    private val barH = 58 * dens
+    private var lastFrame = 0L
+    private var cursor = -1
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val path = Path()
+
+    init { centerOn(N / 2f, N / 2f) }
+
+    fun centerOn(x: Float, y: Float) {
+        post {
+            camX = width / 2f - (x - y) * TW / 2 * zoom
+            camY = height / 2f - (x + y) * TH / 2 * zoom
+        }
+    }
+
+    private fun isoX(x: Float, y: Float) = (x - y) * TW / 2
+    private fun isoY(x: Float, y: Float) = (x + y) * TH / 2
+
+    private fun screenToTile(sx: Float, sy: Float): Int {
+        val wx = (sx - camX) / zoom; val wy = (sy - camY) / zoom
+        val a = wx / (TW / 2); val b = wy / (TH / 2)
+        val x = floor((a + b) / 2).toInt(); val y = floor((b - a) / 2).toInt()
+        return if (world.inMap(x, y)) world.idx(x, y) else -1
+    }
+
+    // ------------------------------------------------------------ drawing
+    override fun onDraw(canvas: Canvas) {
+        val now = System.nanoTime()
+        val dt = if (lastFrame == 0L) 0.0 else min(0.1, (now - lastFrame) / 1e9)
+        lastFrame = now
+        world.update(dt * speeds[speedIdx])
+        canvas.drawColor(Color.rgb(30, 60, 90))
+        canvas.save()
+        canvas.translate(camX, camY)
+        canvas.scale(zoom, zoom)
+        drawTerrain(canvas)
+        drawObjects(canvas)
+        drawVehicles(canvas)
+        canvas.restore()
+        drawHud(canvas)
+        if (world.gameOver) act.onGameOver()
+        postInvalidateOnAnimation()
+    }
+
+    private fun visible(x: Int, y: Int): Boolean {
+        val sx = isoX(x + 0.5f, y + 0.5f) * zoom + camX
+        val sy = isoY(x + 0.5f, y + 0.5f) * zoom + camY
+        val m = 80 * zoom
+        return sx > -m && sx < width + m && sy > -m && sy < height + m
+    }
+
+    private fun diamond(x: Float, y: Float, w: Float = 1f, h: Float = 1f) {
+        path.reset()
+        path.moveTo(isoX(x, y), isoY(x, y))
+        path.lineTo(isoX(x + w, y), isoY(x + w, y))
+        path.lineTo(isoX(x + w, y + h), isoY(x + w, y + h))
+        path.lineTo(isoX(x, y + h), isoY(x, y + h))
+        path.close()
+    }
+
+    private fun drawTerrain(c: Canvas) {
+        val w = world
+        for (y in 0 until N) for (x in 0 until N) {
+            if (!visible(x, y)) continue
+            val i = w.idx(x, y)
+            fill.color = when (w.terrain[i]) {
+                T_WATER -> if ((x + y + w.day / 2) % 7 == 0) Color.rgb(90, 170, 230) else Color.rgb(70, 155, 220)
+                T_FOREST -> Color.rgb(78, 128, 50)
+                else -> if ((x + y) % 2 == 0) Color.rgb(124, 179, 66) else Color.rgb(116, 172, 60)
+            }
+            diamond(x.toFloat(), y.toFloat()); c.drawPath(path, fill)
+            if (w.deposit[i] != D_NONE && w.bld[i] == -1) {
+                fill.color = when (w.deposit[i]) {
+                    D_ORE -> Color.rgb(170, 90, 60); D_COAL -> Color.rgb(40, 40, 40)
+                    D_SAND -> Color.rgb(240, 220, 130); else -> Color.rgb(110, 40, 130)
+                }
+                val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+                c.drawCircle(cx - 8, cy, 4f, fill); c.drawCircle(cx + 6, cy - 3, 3f, fill); c.drawCircle(cx + 2, cy + 5, 3.5f, fill)
+            }
+            if (w.net[i] != 0) drawNet(c, x, y, i)
+            if (i == cursor) {
+                stroke.color = Color.YELLOW; stroke.strokeWidth = 2f
+                diamond(x.toFloat(), y.toFloat()); c.drawPath(path, stroke)
+            }
+        }
+    }
+
+    private fun connects(x: Int, y: Int, bit: Int): Boolean {
+        if (!world.inMap(x, y)) return false
+        val i = world.idx(x, y)
+        return world.net[i] and bit != 0 || world.bld[i] != -1
+    }
+
+    private fun drawNet(c: Canvas, x: Int, y: Int, i: Int) {
+        val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+        val dirs = arrayOf(intArrayOf(1, 0), intArrayOf(-1, 0), intArrayOf(0, 1), intArrayOf(0, -1))
+        for (bit in intArrayOf(ROAD, RAIL)) {
+            if (world.net[i] and bit == 0) continue
+            stroke.strokeCap = Paint.Cap.ROUND
+            var any = false
+            for (d in dirs) {
+                if (!connects(x + d[0], y + d[1], bit)) continue
+                any = true
+                val ex = isoX(x + 0.5f + d[0] * 0.5f, y + 0.5f + d[1] * 0.5f)
+                val ey = isoY(x + 0.5f + d[0] * 0.5f, y + 0.5f + d[1] * 0.5f)
+                if (bit == ROAD) {
+                    stroke.color = Color.rgb(95, 95, 100); stroke.strokeWidth = 11f; c.drawLine(cx, cy, ex, ey, stroke)
+                    stroke.color = Color.rgb(230, 230, 200); stroke.strokeWidth = 1f; c.drawLine(cx, cy, ex, ey, stroke)
+                } else {
+                    stroke.color = Color.rgb(110, 75, 45); stroke.strokeWidth = 8f; c.drawLine(cx, cy, ex, ey, stroke)
+                    stroke.color = Color.rgb(200, 200, 210); stroke.strokeWidth = 1.5f
+                    c.drawLine(cx, cy - 2, ex, ey - 2, stroke); c.drawLine(cx, cy + 2, ex, ey + 2, stroke)
+                }
+            }
+            if (!any) {
+                fill.color = if (bit == ROAD) Color.rgb(95, 95, 100) else Color.rgb(110, 75, 45)
+                c.drawCircle(cx, cy, 6f, fill)
+            }
+        }
+    }
+
+    private fun shade(col: Int, f: Float) = Color.rgb(
+        min(255, (Color.red(col) * f).toInt()), min(255, (Color.green(col) * f).toInt()), min(255, (Color.blue(col) * f).toInt())
+    )
+
+    private fun box(c: Canvas, x: Int, y: Int, k: Float, h: Float, top: Int, wall: Int) {
+        val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+        val hw = TW / 2 * k; val hh = TH / 2 * k
+        path.reset(); path.moveTo(cx - hw, cy); path.lineTo(cx, cy + hh); path.lineTo(cx, cy + hh - h); path.lineTo(cx - hw, cy - h); path.close()
+        fill.color = shade(wall, 0.85f); c.drawPath(path, fill)
+        path.reset(); path.moveTo(cx, cy + hh); path.lineTo(cx + hw, cy); path.lineTo(cx + hw, cy - h); path.lineTo(cx, cy + hh - h); path.close()
+        fill.color = shade(wall, 0.65f); c.drawPath(path, fill)
+        path.reset(); path.moveTo(cx, cy - hh - h); path.lineTo(cx + hw, cy - h); path.lineTo(cx, cy + hh - h); path.lineTo(cx - hw, cy - h); path.close()
+        fill.color = top; c.drawPath(path, fill)
+    }
+
+    private fun drawObjects(c: Canvas) {
+        val w = world
+        for (s in 0..2 * N - 2) {
+            for (x in max(0, s - N + 1)..min(s, N - 1)) {
+                val y = s - x
+                if (!visible(x, y)) continue
+                val i = w.idx(x, y)
+                val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+                if (w.terrain[i] == T_FOREST && w.net[i] == 0) {
+                    for ((dx, dy) in arrayOf(-9f to -2f, 8f to -4f, 0f to 5f)) {
+                        fill.color = Color.rgb(90, 60, 30); c.drawRect(cx + dx - 1.5f, cy + dy - 4, cx + dx + 1.5f, cy + dy + 2, fill)
+                        fill.color = Color.rgb(34, 100, 34)
+                        path.reset(); path.moveTo(cx + dx, cy + dy - 20); path.lineTo(cx + dx + 7, cy + dy - 3); path.lineTo(cx + dx - 7, cy + dy - 3); path.close()
+                        c.drawPath(path, fill)
+                    }
+                }
+                val hc = w.house[i]
+                if (hc != -1) {
+                    val city = w.cities[hc]
+                    if (x == city.cx && y == city.cy) box(c, x, y, 0.7f, 30f, Color.rgb(200, 60, 50), Color.rgb(230, 220, 200))
+                    else box(c, x, y, 0.55f, 10f + ((x * 7 + y * 3) % 4) * 4, Color.rgb(180, 70, 55), Color.rgb(235, 215, 180))
+                }
+                val bid = w.bld[i]
+                if (bid != -1) {
+                    val b = w.bById[bid] ?: continue
+                    val h = when (b.type.kind) { Kind.RAW -> 10f; Kind.FACTORY -> 22f; Kind.SHOP -> 16f }
+                    val top = if (b.owner > 0) w.companies[b.owner - 1].color else b.type.color
+                    box(c, x, y, 0.82f, h, top, if (b.owner > 0) Color.rgb(200, 200, 200) else Color.rgb(220, 210, 190))
+                    text.textSize = 18f; text.textAlign = Paint.Align.CENTER
+                    c.drawText(b.type.icon, cx, cy - h + 4, text)
+                    if (b.owner == 0 && b.type.kind != Kind.SHOP && b.idleReason.isNotEmpty() && b.idleReason.startsWith("не")) {
+                        text.textSize = 12f; c.drawText("❗", cx + 18, cy - h - 6, text)
+                    }
+                    if (b === routeFrom) {
+                        stroke.color = Color.YELLOW; stroke.strokeWidth = 3f
+                        diamond(x.toFloat(), y.toFloat()); c.drawPath(path, stroke)
+                    }
+                }
+            }
+        }
+        // city labels
+        text.textAlign = Paint.Align.CENTER
+        for (city in w.cities) {
+            val cx = isoX(city.cx + 0.5f, city.cy + 0.5f); val cy = isoY(city.cx + 0.5f, city.cy + 0.5f) - 50
+            text.textSize = 15f
+            val label = "${city.name} (${fmt(city.pop)})"
+            val tw = text.measureText(label)
+            fill.color = Color.argb(150, 0, 0, 0)
+            c.drawRoundRect(RectF(cx - tw / 2 - 5, cy - 15, cx + tw / 2 + 5, cy + 5), 6f, 6f, fill)
+            c.drawText(label, cx, cy, text)
+        }
+    }
+
+    private fun drawVehicles(c: Canvas) {
+        for (v in world.vehicles) {
+            if (v.path.isEmpty()) continue
+            val a = min(v.path.size - 1, floor(v.p).toInt())
+            val b = min(v.path.size - 1, a + 1)
+            val f = (v.p - a).toFloat()
+            val ax = v.path[a] % N + 0.5f; val ay = v.path[a] / N + 0.5f
+            val bx = v.path[b] % N + 0.5f; val by = v.path[b] / N + 0.5f
+            val tx = ax + (bx - ax) * f; val ty = ay + (by - ay) * f
+            val off = if (v.type.net == RAIL) 0f else if (v.state == VState.BACK) -0.12f else 0.12f
+            val sx = isoX(tx + off, ty - off); val sy = isoY(tx + off, ty - off)
+            fill.color = v.type.color
+            val r = if (v.type.net == RAIL) 8f else 5f
+            c.drawRoundRect(RectF(sx - r, sy - r - 6, sx + r, sy - 1), 3f, 3f, fill)
+            if (v.cargo > 0) { fill.color = Color.rgb(255, 200, 60); c.drawRect(sx - r + 2, sy - r - 9, sx + r - 2, sy - r - 5, fill) }
+            if (v.stuck) { text.textSize = 12f; text.textAlign = Paint.Align.CENTER; c.drawText("⚠", sx, sy - 18, text) }
+        }
+    }
+
+    private fun drawHud(c: Canvas) {
+        val w = world
+        fill.color = Color.argb(200, 20, 20, 30)
+        c.drawRect(0f, 0f, width.toFloat(), topH, fill)
+        text.textAlign = Paint.Align.LEFT; text.textSize = 15 * dens
+        text.color = if (w.money < 0) Color.rgb(255, 110, 110) else Color.WHITE
+        val sp = if (speeds[speedIdx] == 0) "⏸ пауза" else "▶×${speeds[speedIdx]}"
+        c.drawText("💰 ${fmt(w.money)} \$", 10 * dens, topH - 10 * dens, text)
+        text.color = Color.WHITE
+        c.drawText("📅 ${w.dateStr()}   $sp   🏦 кредит ${fmt(w.loan)}   📈 капитал ${fmt(w.companyValue())}", 190 * dens, topH - 10 * dens, text)
+
+        // messages
+        val now = System.currentTimeMillis()
+        text.textSize = 13 * dens
+        var yy = topH + 20 * dens
+        for ((m, t) in w.messages) {
+            if (now - t > 9000) continue
+            val tw = text.measureText(m)
+            fill.color = Color.argb(160, 0, 0, 0)
+            c.drawRoundRect(RectF(8 * dens, yy - 15 * dens, 16 * dens + tw, yy + 5 * dens), 8f, 8f, fill)
+            c.drawText(m, 12 * dens, yy, text)
+            yy += 22 * dens
+        }
+
+        // hint
+        val hint = when (tool) {
+            Tool.INFO -> "Нажмите на здание или город для информации. Двигайте карту пальцем, масштаб — щипком."
+            Tool.ROAD -> "Ведите пальцем, чтобы прокладывать дорогу (${ROAD_COST} \$/клетка). Двумя пальцами — двигать карту."
+            Tool.RAIL -> "Ведите пальцем, чтобы прокладывать рельсы (${RAIL_COST} \$/клетка). Двумя пальцами — двигать карту."
+            Tool.BUILD -> placeType?.let { "Выберите клетку для: ${it.icon} ${it.title} (${fmt(it.cost)} \$)" } ?: "Выберите здание"
+            Tool.ROUTE -> if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ для «${routeFrom!!.type.output?.title}»"
+            Tool.BULLDOZE -> "Снос: нажмите на дорогу, рельсы, лес или своё здание"
+            else -> ""
+        }
+        text.textSize = 12 * dens
+        fill.color = Color.argb(150, 0, 0, 0)
+        c.drawRect(0f, height - barH - 22 * dens, width.toFloat(), height - barH, fill)
+        c.drawText(hint, 10 * dens, height - barH - 7 * dens, text)
+
+        // toolbar
+        val tools = Tool.entries
+        val bw = width.toFloat() / tools.size
+        for ((k, t) in tools.withIndex()) {
+            val l = k * bw
+            fill.color = if (t == tool) Color.rgb(60, 110, 170) else Color.rgb(40, 40, 52)
+            c.drawRect(l + 1, height - barH, l + bw - 1, height.toFloat(), fill)
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 22 * dens
+            val ic = if (t == Tool.SPEED) (if (speeds[speedIdx] == 0) "⏸" else "⏩") else t.icon
+            c.drawText(ic, l + bw / 2, height - barH + 27 * dens, text)
+            text.textSize = 11 * dens
+            val lab = if (t == Tool.SPEED) (if (speeds[speedIdx] == 0) "Пауза" else "×${speeds[speedIdx]}") else t.label
+            c.drawText(lab, l + bw / 2, height - 8 * dens, text)
+        }
+        text.textAlign = Paint.Align.LEFT
+    }
+
+    // ------------------------------------------------------------ input
+    private var downX = 0f; private var downY = 0f; private var lastX = 0f; private var lastY = 0f
+    private var dragging = false; private var multi = false; private var uiDown = false
+    private var lastFx = 0f; private var lastFy = 0f; private var focusReset = true
+    private var lastBuild = -1
+    private val slop = 10 * dens
+
+    private val scaleDet = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            val nz = (zoom * d.scaleFactor).coerceIn(0.35f, 3f)
+            camX = d.focusX - (d.focusX - camX) * nz / zoom
+            camY = d.focusY - (d.focusY - camY) * nz / zoom
+            zoom = nz
+            return true
+        }
+    })
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        scaleDet.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                dragging = false; multi = false; lastBuild = -1
+                uiDown = e.y > height - barH || e.y < topH
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> { multi = true; focusReset = true }
+            MotionEvent.ACTION_MOVE -> {
+                if (uiDown) return true
+                if (e.pointerCount > 1) {
+                    var fx = 0f; var fy = 0f
+                    for (k in 0 until e.pointerCount) { fx += e.getX(k); fy += e.getY(k) }
+                    fx /= e.pointerCount; fy /= e.pointerCount
+                    if (!focusReset) { camX += fx - lastFx; camY += fy - lastFy }
+                    focusReset = false; lastFx = fx; lastFy = fy
+                } else if (!multi) {
+                    if (!dragging && hypot(e.x - downX, e.y - downY) > slop) dragging = true
+                    if (dragging) {
+                        if (tool == Tool.ROAD || tool == Tool.RAIL) buildAlong(e.x, e.y)
+                        else { camX += e.x - lastX; camY += e.y - lastY }
+                    }
+                    lastX = e.x; lastY = e.y
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (uiDown) { if (e.y > height - barH) toolbarTap(e.x) }
+                else if (!dragging && !multi) tap(e.x, e.y)
+            }
+        }
+        return true
+    }
+
+    private fun buildAlong(sx: Float, sy: Float) {
+        val bit = if (tool == Tool.ROAD) ROAD else RAIL
+        val t = screenToTile(sx, sy)
+        if (t < 0) return
+        if (lastBuild < 0) {
+            val d = screenToTile(downX, downY)
+            if (d < 0) return
+            netAt(d, bit); lastBuild = d
+        }
+        var cx = lastBuild % N; var cy = lastBuild / N
+        val tx = t % N; val ty = t / N
+        while (cx != tx || cy != ty) {
+            if (cx != tx) { cx += if (tx > cx) 1 else -1 } else { cy += if (ty > cy) 1 else -1 }
+            if (!netAt(world.idx(cx, cy), bit)) { lastBuild = world.idx(cx, cy); return }
+        }
+        lastBuild = t
+    }
+
+    private fun netAt(i: Int, bit: Int): Boolean {
+        cursor = i
+        val err = world.buildNet(i % N, i / N, bit)
+        if (err != null && err != "Клетка занята") { msg(err); return false }
+        return true
+    }
+
+    private var lastMsg = ""
+    private var lastMsgT = 0L
+    fun msg(s: String) {
+        val now = System.currentTimeMillis()
+        if (s == lastMsg && now - lastMsgT < 2000) return
+        lastMsg = s; lastMsgT = now
+        world.notify(s)
+    }
+
+    private fun toolbarTap(x: Float) {
+        val t = Tool.entries[(x / (width.toFloat() / Tool.entries.size)).toInt().coerceIn(0, Tool.entries.size - 1)]
+        when (t) {
+            Tool.SPEED -> speedIdx = (speedIdx + 1) % speeds.size
+            Tool.MENU -> act.companyMenu()
+            Tool.BUILD -> act.buildMenu()
+            else -> { tool = t; routeFrom = null; placeType = null }
+        }
+    }
+
+    private fun tap(sx: Float, sy: Float) {
+        val i = screenToTile(sx, sy)
+        if (i < 0) return
+        cursor = i
+        val x = i % N; val y = i / N
+        val w = world
+        val b = w.bById[w.bld[i]]
+        when (tool) {
+            Tool.INFO -> when {
+                b != null -> act.buildingDialog(b)
+                w.house[i] != -1 -> act.cityDialog(w.cities[w.house[i]])
+                else -> {
+                    val ci = w.cityNear(x, y)
+                    val t = when (w.terrain[i]) { T_WATER -> "Вода"; T_FOREST -> "Лес"; else -> "Луг" }
+                    val d = when (w.deposit[i]) { D_ORE -> ", месторождение руды"; D_COAL -> ", месторождение угля"; D_SAND -> ", месторождение песка"; D_OIL -> ", месторождение нефти"; else -> "" }
+                    val n = (if (w.net[i] and ROAD != 0) ", дорога" else "") + (if (w.net[i] and RAIL != 0) ", рельсы" else "")
+                    msg("($x,$y) $t$d$n" + if (ci >= 0) " — г. ${w.cities[ci].name}" else "")
+                }
+            }
+            Tool.ROAD -> netAt(i, ROAD)
+            Tool.RAIL -> netAt(i, RAIL)
+            Tool.BUILD -> {
+                val t = placeType ?: return
+                val err = w.canPlace(t, x, y)
+                when {
+                    err != null -> msg("❌ $err")
+                    w.money < t.cost -> msg("❌ Недостаточно денег")
+                    else -> {
+                        w.place(t, x, y); msg("✅ Построено: ${t.icon} ${t.title}")
+                        tool = Tool.INFO; placeType = null
+                    }
+                }
+            }
+            Tool.ROUTE -> {
+                if (b == null || b.owner != 0) { msg("Выберите своё здание"); return }
+                val from = routeFrom
+                if (from == null) {
+                    if (b.type.output == null) { msg("Это здание ничего не производит"); return }
+                    routeFrom = b
+                } else if (b === from) {
+                    routeFrom = null
+                } else {
+                    val g = from.type.output!!
+                    if (!w.accepts(b, g)) { msg("❌ ${b.type.title} не принимает ${g.title}"); return }
+                    act.vehicleDialog(from, b)
+                }
+            }
+            Tool.BULLDOZE -> {
+                if (b != null) { if (b.owner == 0) act.demolishDialog(b) else msg("Это здание конкурента") }
+                else w.bulldoze(x, y)?.let { msg(it) }
+            }
+            else -> {}
+        }
+    }
+}
