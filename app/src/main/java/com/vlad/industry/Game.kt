@@ -203,7 +203,22 @@ class City(val name: String, val cx: Int, val cy: Int, var pop: Int) {
     var era = DoubleArray(Good.entries.size) { 1.0 }
     val histPop = ArrayList<Long>()
     fun monthlyDemand(g: Good) = pop / 1000.0 * g.need * era[g.ordinal]
+    /** House tiles of the city and whether each is in the wealthy centre (refreshed monthly). */
+    var homes = IntArray(0)
+    var rich = BooleanArray(0)
+    var homesStamp = -1
 }
+
+/** Goods wanted mostly by the wealthy centre / by working-class outskirts. */
+val LUXURY = setOf(Good.CAR, Good.TV, Good.COMPUTER, Good.PHONE, Good.FURNITURE, Good.RADIO, Good.TOYS, Good.SAUSAGE, Good.FRUIT)
+val BASIC = setOf(Good.BREAD, Good.MILK, Good.EGGS, Good.CLOTHES, Good.TOOLS, Good.DISHES, Good.MEAT, Good.BICYCLE)
+fun districtMult(g: Good, rich: Boolean) = when (g) {
+    in LUXURY -> if (rich) 1.8 else 0.6
+    in BASIC -> if (rich) 0.7 else 1.2
+    else -> 1.0
+}
+/** How far (in tiles) customers walk to a shop. */
+const val SHOP_R = 5
 
 class Building(val id: Int, val type: BType, val x: Int, val y: Int, var owner: Int) {
     var ad = 0
@@ -296,6 +311,13 @@ class World {
     fun upkeepOf(b: Building): Long = (b.type.upkeep * b.level * (if (b.type.kind == Kind.SHOP) 1.0 else landMult(b.x, b.y))).toLong()
     fun siteNote(t: BType, x: Int, y: Int): String {
         val sb = StringBuilder()
+        if (t.kind == Kind.SHOP) {
+            val ci = cityNear(x, y)
+            if (ci >= 0) { val c = cities[ci]; if (c.homesStamp != day / 30) refreshHomes(ci)
+                var n = 0; var r = 0
+                for (k in c.homes.indices) if (max(abs(c.homes[k] % N - x), abs(c.homes[k] / N - y)) <= SHOP_R) { n++; if (c.rich[k]) r++ }
+                sb.append(" · охват $n домов" + if (r * 2 > n) " (центр)" else " (окраина)") }
+        }
         if (t.kind != Kind.SHOP) { val m = landMult(x, y); sb.append(when { m > 1.4 -> " · земля дорогая"; m > 1.1 -> " · земля дороже"; m < 0.9 -> " · земля дешёвая"; else -> "" }) }
         if (t.kind == Kind.RAW) {
             val ts = Building(0, t, x, y, 0).tiles().filter { inMap(it.first, it.second) }
@@ -633,6 +655,27 @@ class World {
         }
         cand.sortBy { it.second }
         for ((i, _) in cand) { if (have >= target) break; house[i] = ci; terrain[i] = T_GRASS; deposit[i] = D_NONE; have++ }
+        c.homesStamp = -1
+    }
+
+    fun coreR(c: City) = (1 + c.pop / 7000).coerceAtMost(cityR(c) - 1)
+
+    fun refreshHomes(ci: Int) {
+        val c = cities[ci]
+        val R = cityR(c) + 1
+        val hs = ArrayList<Int>()
+        for (y in c.cy - R..c.cy + R) for (x in c.cx - R..c.cx + R) if (inMap(x, y) && house[idx(x, y)] == ci) hs.add(idx(x, y))
+        c.homes = hs.toIntArray()
+        val core = coreR(c)
+        c.rich = BooleanArray(hs.size) { k -> max(abs(hs[k] % N - c.cx), abs(hs[k] / N - c.cy)) <= core }
+        c.homesStamp = day / 30
+    }
+
+    /** Houses of the city within reach of a shop. */
+    fun catchment(b: Building): Int {
+        val c = cities.getOrNull(b.city) ?: return 0
+        if (c.homesStamp != day / 30) refreshHomes(b.city)
+        return c.homes.count { max(abs(it % N - b.x), abs(it / N - b.y)) <= SHOP_R }
     }
 
     /** Which city a tile belongs to (nearest centre within its radius). */
@@ -991,7 +1034,19 @@ class World {
                 val sellers = shops.filter { has(it) }
                 // price elasticity: the cheapest offer sets how many people buy at all
                 val cheapest = sellers.minOfOrNull { it.pm[o] } ?: 1.0
-                val daily = c.monthlyDemand(g) / 30.0 * Math.pow(cheapest, -1.6).coerceIn(0.25, 1.9)
+                // districts and shop catchment: each house has its own demand and only reaches nearby shops
+                if (c.homesStamp != day / 30) refreshHomes(ci)
+                val reach = HashMap<Building, Double>()
+                var total = 0.0; var covered = 0.0
+                for (k in c.homes.indices) {
+                    val h = c.homes[k]; val hx = h % N; val hy = h / N
+                    val dm = districtMult(g, c.rich[k]); total += dm
+                    var any = false
+                    for (sb in sellers) if (max(abs(hx - sb.x), abs(hy - sb.y)) <= SHOP_R) { reach[sb] = (reach[sb] ?: 0.0) + dm; any = true }
+                    if (any) covered += dm
+                }
+                val share = if (total > 0) (covered + 0.15 * (total - covered)) / total * (total / max(1, c.homes.size)) else 1.0
+                val daily = c.monthlyDemand(g) / 30.0 * share * Math.pow(cheapest, -1.6).coerceIn(0.25, 1.9)
                 c.acc[o] += daily
                 val capAcc = daily * 3 + 1
                 var unmet = false
@@ -1001,7 +1056,7 @@ class World {
                 while (c.acc[o] >= 1.0) {
                     val live = sellers.filter { has(it) }
                     if (live.isEmpty()) break
-                    fun wt(b: Building) = (b.type.appeal + 0.6 * b.ad) * Math.pow(b.pm[o], -3.0)
+                    fun wt(b: Building) = (b.type.appeal + 0.6 * b.ad) * Math.pow(b.pm[o], -3.0) * (0.15 + (reach[b] ?: 0.0))
                     val tw = live.sumOf { wt(it) }
                     var pick = rnd.nextDouble() * tw
                     var s = live.last()

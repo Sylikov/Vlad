@@ -281,7 +281,8 @@ class MainActivity : Activity() {
         when (b.type.kind) {
             Kind.SHOP -> {
                 val city = if (b.city >= 0) w.cities[b.city] else null
-                sb.append("Город: ${city?.name ?: "—"}\nВыручка за прошлый месяц: ${fmt(b.revLast)} \$\nВ этом месяце: ${fmt(b.revMonth)} \$\n\nСклад:\n")
+                val homes = w.catchment(b)
+                sb.append("Город: ${city?.name ?: "—"}\nОхват: $homes домов в радиусе $SHOP_R клеток\nВыручка за прошлый месяц: ${fmt(b.revLast)} \$\nВ этом месяце: ${fmt(b.revMonth)} \$\n\nСклад:\n")
                 var any = false
                 for (g in Good.entries) if (b.stock[g.ordinal] > 0) {
                     any = true
@@ -387,11 +388,14 @@ class MainActivity : Activity() {
     }
 
     fun cityDialog(c: City) {
-        val sb = StringBuilder("Население: ${fmt(c.pop)}\n\nТовар — цена — спрос/мес — продано всего / вами за прошлый месяц\n\n")
+        val ci = world.cities.indexOf(c); world.refreshHomes(ci)
+        val richN = c.rich.count { it }
+        val sb = StringBuilder("Население: ${fmt(c.pop)}\n🏛 Центр (зажиточные): $richN домов — больше спрос на 💎 дорогие товары\n🏘 Окраины (рабочие): ${c.homes.size - richN} домов — больше спрос на 🔧 повседневные\nПокупатели ходят в магазины в радиусе $SHOP_R клеток от дома.\n\nТовар — цена — спрос/мес — продано всего / вами за прошлый месяц\n\n")
         for (g in Good.entries) if (g.consumer && world.goodAvail(g)) {
             val m = c.priceMult[g.ordinal]
             val trend = if (m > 1.15) "↑" else if (m < 0.85) "↓" else ""
-            sb.append("${g.icon} ${g.title}: ${c.price(g)} \$$trend — ${c.monthlyDemand(g).toInt()} — ${c.soldLast[g.ordinal]} / ${c.playerSoldLast[g.ordinal]}\n")
+            val tag = if (g in LUXURY) "💎" else if (g in BASIC) "🔧" else ""
+            sb.append("${g.icon}$tag ${g.title}: ${c.price(g)} \$$trend — ${c.monthlyDemand(g).toInt()} — ${c.soldLast[g.ordinal]} / ${c.playerSoldLast[g.ordinal]}\n")
         }
         val shops = world.buildings.filter { it.type.kind == Kind.SHOP && it.city == world.cities.indexOf(c) }
         sb.append("\nМагазины: ваши ${shops.count { it.owner == 0 }}, конкурентов ${shops.count { it.owner > 0 }}")

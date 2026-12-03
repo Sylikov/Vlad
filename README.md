@@ -53,3 +53,8 @@
 - Cities in the IG2 style: a street grid every 4 tiles with dense blocks between the streets, a town hall, a church, a square and parks.
   Cities expand block by block as they grow; the industrial zone grows with them.
 - Shops are built on a city lot facing a street (they replace a house).
+
+## v0.10
+- City districts: the wealthy centre buys more luxury goods (💎), the working outskirts buy more everyday goods (🔧).
+- Shop catchment: customers walk to shops within 5 tiles of home; the placement preview shows the area and how many houses it covers.
+- Buildings change with the era: brick houses before 1930, concrete blocks later, glass towers after 1975, flat-roof housing on the outskirts after 1960.

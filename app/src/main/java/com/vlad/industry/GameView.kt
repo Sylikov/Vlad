@@ -233,7 +233,7 @@ class GameView(private val act: MainActivity) : View(act) {
         val hv = (x * 7919 + y * 104729) and 0x7fffffff
         val d = max(abs(x - city.cx), abs(y - city.cy))
         val year = world.year()
-        val core = (1 + city.pop / 7000).coerceAtMost(world.cityR(city) - 1)
+        val core = world.coreR(city)
         val wall = walls[hv % walls.size]
         val cx0 = isoX(x + 0.5f, y + 0.5f); val cy0 = isoY(x + 0.5f, y + 0.5f)
         if (x == city.cx + 1 && y == city.cy + 1) { // square with a fountain
@@ -263,9 +263,10 @@ class GameView(private val act: MainActivity) : View(act) {
             return
         }
         if (d <= core) {
-            val floors = 2 + (core - d) + hv % 3 + (if (year >= 1950) 3 else 0) + (if (year >= 1975) 3 else 0)
+            // era: pre-1930 brick houses up to 4 floors, then concrete blocks, glass towers after 1975
+            val floors = (2 + (core - d) + hv % 3 + (if (year >= 1950) 3 else 0) + (if (year >= 1975) 4 else 0)).coerceAtMost(if (year < 1930) 4 else if (year < 1960) 7 else 16)
             val h = floors * 6f
-            val modern = year >= 1950 && hv % 3 == 0
+            val modern = (year >= 1950 && hv % 3 == 0) || (year >= 1975 && hv % 3 != 2)
             val wc = if (modern) Color.rgb(170, 186, 196) else wall
             box(c, x, y, 0.72f, h, shade(wc, 0.75f), wc)
             // windows
@@ -274,6 +275,12 @@ class GameView(private val act: MainActivity) : View(act) {
             for (f in 0 until floors) { val wy = cy - 4 - f * 6f
                 c.drawRect(cx - 17, wy - 3, cx - 14, wy, fill); c.drawRect(cx - 9, wy, cx - 6, wy + 3, fill)
                 c.drawRect(cx + 6, wy, cx + 9, wy + 3, fill); c.drawRect(cx + 14, wy - 3, cx + 17, wy, fill) }
+        } else if (year >= 1960 && hv % 2 == 0) {
+            // post-war flat-roof housing block
+            box(c, x, y, 0.7f, 16f + hv % 2 * 6, Color.rgb(150, 150, 146), Color.rgb(206, 202, 192))
+            val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+            fill.color = Color.rgb(120, 150, 175)
+            for (f in 0..1) { val wy = cy - 6 - f * 8f; c.drawRect(cx - 14, wy - 2, cx - 9, wy + 1, fill); c.drawRect(cx + 9, wy - 2, cx + 14, wy + 1, fill) }
         } else {
             // cottage with a pitched roof
             val h = 8f + hv % 3 * 2
@@ -544,6 +551,11 @@ class GameView(private val act: MainActivity) : View(act) {
         val err = world.canPlace(t, x, y) ?: if (world.money < price) "Недостаточно денег" else null
         fill.color = if (err == null) Color.argb(130, 60, 220, 60) else Color.argb(130, 230, 50, 50)
         diamond(x.toFloat(), y.toFloat(), t.size.toFloat(), t.size.toFloat()); c.drawPath(path, fill)
+        if (t.kind == Kind.SHOP) { // catchment area
+            stroke.color = Color.argb(200, 255, 235, 120); stroke.strokeWidth = 2f
+            diamond((x - SHOP_R).toFloat(), (y - SHOP_R).toFloat(), 2f * SHOP_R + 1, 2f * SHOP_R + 1); c.drawPath(path, stroke)
+            fill.color = Color.argb(40, 255, 235, 120); c.drawPath(path, fill)
+        }
         val cx = isoX(x + t.size / 2f, y + t.size / 2f); val cy = isoY(x + t.size / 2f, y + t.size / 2f) - 30
         val label = err ?: "${t.icon} ${fmt(price)} \$" + world.siteNote(t, x, y) + " — нажмите ещё раз"
         text.textSize = 14f; text.textAlign = Paint.Align.CENTER
