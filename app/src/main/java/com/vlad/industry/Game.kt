@@ -436,6 +436,7 @@ class World {
             if (bld[i] != -1 || house[i] != -1) return null
             var c = ROAD_COST.toLong()
             if (field[i] != -1) c *= 4 // avoid ruining fields unless there is no other way
+            if (deposit[i] != D_NONE) c *= 6 // keep deposits free
             if (terrain[i] == T_WATER) c *= 6
             if (terrain[i] == T_FOREST) c += FOREST_CLEAR
             return c
@@ -520,9 +521,11 @@ class World {
             if (rnd.nextInt(3) == 0) rx = (rx + rnd.nextInt(3) - 1).coerceIn(2, N - 3)
         }
         repeat((16 * sc).toInt()) { blob(rnd.nextInt(N), rnd.nextInt(N), 1 + rnd.nextInt(3)) { if (terrain[it] == T_GRASS) terrain[it] = T_FOREST } }
-        for (d in 1..4) repeat((9 * sc).toInt()) {
+        // deposits are rare: a few compact fields per resource, each with its own richness
+        for (d in 1..4) repeat(max(2, (2.2 * sc).toInt())) {
             val x = rnd.nextInt(N); val y = rnd.nextInt(N)
-            blob(x, y, 1) { if (terrain[it] == T_GRASS && rnd.nextInt(3) > 0) deposit[it] = d }
+            val q = 70 + rnd.nextInt(90)
+            blob(x, y, 1 + rnd.nextInt(2)) { if (terrain[it] == T_GRASS && rnd.nextInt(4) > 0) { deposit[it] = d; rich[it] = q } }
         }
         repeat((30 * sc).toInt()) {
             val v = (if (rnd.nextBoolean()) 1 else -1) * (15 + rnd.nextInt(30))
@@ -560,6 +563,7 @@ class World {
             buildRoadBetween(cities[bestFrom], cities[best])
             connected.add(best)
         }
+        for (i in deposit.indices) if (net[i] != 0) deposit[i] = D_NONE
         updateEra()
         for (i in cities.indices) growHouses(i)
         for (g in Good.entries) if (g.consumer) for (c in cities) c.priceMult[g.ordinal] = 1.0 + rnd.nextDouble() * 0.3
@@ -726,6 +730,7 @@ class World {
         batch?.add(Triple(i, bit, cost))
         if (field[i] != -1) { bById[field[i]]?.let { it.fields-- }; field[i] = -1 } // the road takes the field
         if (terrain[i] == T_FOREST) terrain[i] = T_GRASS
+        deposit[i] = D_NONE // the road covers the deposit
         net[i] = net[i] or bit
         netVersion++
         return null
