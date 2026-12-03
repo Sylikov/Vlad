@@ -16,7 +16,7 @@ import kotlin.math.min
 
 enum class Tool(val icon: String, val label: String) {
     INFO("🔍", "Инфо"), ROAD("🛣", "Дорога"), RAIL("🛤", "Рельсы"), BUILD("🏗", "Строить"),
-    ROUTE("🚚", "Маршрут"), BULLDOZE("💥", "Снос"), MENU("📊", "Компания"), SPEED("⏯", "Скорость")
+    ROUTE("🚚", "Маршрут"), BULLDOZE("💥", "Снос"), UNDO("↶", "Отмена"), MENU("📊", "Компания"), SPEED("⏯", "Скорость")
 }
 
 @SuppressLint("ViewConstructor")
@@ -75,8 +75,10 @@ class GameView(private val act: MainActivity) : View(act) {
         drawTerrain(canvas)
         drawObjects(canvas)
         drawVehicles(canvas)
+        drawGhost(canvas)
         canvas.restore()
         drawHud(canvas)
+        drawMinimap(canvas)
         if (world.gameOver) act.onGameOver()
         postInvalidateOnAnimation()
     }
@@ -295,7 +297,7 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.INFO -> "Нажмите на здание или город для информации. Двигайте карту пальцем, масштаб — щипком."
             Tool.ROAD -> "Ведите пальцем, чтобы прокладывать дорогу (${ROAD_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.RAIL -> "Ведите пальцем, чтобы прокладывать рельсы (${RAIL_COST} \$/клетка). Двумя пальцами — двигать карту."
-            Tool.BUILD -> placeType?.let { "Выберите клетку для: ${it.icon} ${it.title} (${fmt(it.cost)} \$)" } ?: "Выберите здание"
+            Tool.BUILD -> placeType?.let { "Нажмите на клетку — появится предпросмотр ${it.icon} ${it.title}; нажмите ещё раз, чтобы построить" } ?: "Выберите здание"
             Tool.ROUTE -> if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ" + (routeFrom!!.type.output?.let { " для «${it.title}»" } ?: "")
             Tool.BULLDOZE -> "Снос: нажмите на дорогу, рельсы, лес или своё здание"
             else -> ""
@@ -323,6 +325,82 @@ class GameView(private val act: MainActivity) : View(act) {
         text.textAlign = Paint.Align.LEFT
     }
 
+    // ------------------------------------------------------------ placement preview
+    var ghost = -1
+
+    private fun drawGhost(c: Canvas) {
+        val t = placeType ?: return
+        if (tool != Tool.BUILD || ghost < 0) return
+        val x = ghost % N; val y = ghost / N
+        val err = world.canPlace(t, x, y) ?: if (world.money < t.cost) "Недостаточно денег" else null
+        fill.color = if (err == null) Color.argb(130, 60, 220, 60) else Color.argb(130, 230, 50, 50)
+        diamond(x.toFloat(), y.toFloat(), t.size.toFloat(), t.size.toFloat()); c.drawPath(path, fill)
+        val cx = isoX(x + t.size / 2f, y + t.size / 2f); val cy = isoY(x + t.size / 2f, y + t.size / 2f) - 30
+        val label = err ?: "${t.icon} ${fmt(t.cost)} \$ — нажмите ещё раз"
+        text.textSize = 14f; text.textAlign = Paint.Align.CENTER
+        val tw = text.measureText(label)
+        fill.color = Color.argb(190, 0, 0, 0)
+        c.drawRoundRect(RectF(cx - tw / 2 - 6, cy - 15, cx + tw / 2 + 6, cy + 5), 6f, 6f, fill)
+        c.drawText(label, cx, cy, text)
+    }
+
+    // ------------------------------------------------------------ minimap
+    private var mini: android.graphics.Bitmap? = null
+    private var miniFrame = 0
+    private val miniW get() = 130 * dens
+    private val miniCx get() = width - miniW / 2 - 8 * dens
+    private val miniCy get() = topH + miniW / 4 + 10 * dens
+    private val miniScale get() = miniW / (N * 1.4142f)
+
+    private fun drawMinimap(c: Canvas) {
+        val w = world
+        if (mini == null || mini!!.width != N || miniFrame++ % 30 == 0) {
+            val bm = mini?.takeIf { it.width == N } ?: android.graphics.Bitmap.createBitmap(N, N, android.graphics.Bitmap.Config.ARGB_8888)
+            for (y in 0 until N) for (x in 0 until N) {
+                val i = w.idx(x, y)
+                val b = w.bById[w.bld[i]]
+                bm.setPixel(x, y, when {
+                    b != null -> if (b.owner > 0) w.companies[b.owner - 1].color else Color.rgb(255, 235, 59)
+                    w.house[i] != -1 -> Color.rgb(230, 120, 90)
+                    w.net[i] and RAIL != 0 -> Color.rgb(120, 80, 50)
+                    w.net[i] and ROAD != 0 -> Color.rgb(150, 150, 150)
+                    w.terrain[i] == T_WATER -> Color.rgb(70, 155, 220)
+                    w.terrain[i] == T_FOREST -> Color.rgb(50, 110, 40)
+                    else -> Color.rgb(110, 165, 60)
+                })
+            }
+            mini = bm
+        }
+        c.save()
+        c.translate(miniCx, miniCy); c.scale(1f, 0.5f); c.rotate(45f)
+        val half = N * miniScale / 2
+        fill.color = Color.argb(200, 0, 0, 0)
+        c.drawRect(-half - 3, -half - 3, half + 3, half + 3, fill)
+        c.drawBitmap(mini!!, null, RectF(-half, -half, half, half), null)
+        // viewport centre marker
+        val ct = screenToTileF(width / 2f, height / 2f)
+        fill.color = Color.WHITE
+        c.drawCircle((ct.first - N / 2f) * miniScale, (ct.second - N / 2f) * miniScale, 3 * dens, fill)
+        c.restore()
+    }
+
+    private fun screenToTileF(sx: Float, sy: Float): Pair<Float, Float> {
+        val a = (sx - camX) / zoom / (TW / 2); val b = (sy - camY) / zoom / (TH / 2)
+        return (a + b) / 2 to (b - a) / 2
+    }
+
+    private fun miniHit(sx: Float, sy: Float): Pair<Float, Float>? {
+        val dx = sx - miniCx; val dy2 = (sy - miniCy) * 2
+        val x = (dx + dy2) / (1.4142f * miniScale) + N / 2f
+        val y = (dy2 - dx) / (1.4142f * miniScale) + N / 2f
+        return if (x in 0f..N.toFloat() && y in 0f..N.toFloat()) x to y else null
+    }
+
+    private fun centerNow(x: Float, y: Float) {
+        camX = width / 2f - (x - y) * TW / 2 * zoom
+        camY = height / 2f - (x + y) * TH / 2 * zoom
+    }
+
     // ------------------------------------------------------------ input
     private var downX = 0f; private var downY = 0f; private var lastX = 0f; private var lastY = 0f
     private var dragging = false; private var multi = false; private var uiDown = false
@@ -347,7 +425,8 @@ class GameView(private val act: MainActivity) : View(act) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
                 dragging = false; multi = false; lastBuild = -1
-                uiDown = e.y > height - barH || e.y < topH
+                uiDown = e.y > height - barH || e.y < topH || miniHit(e.x, e.y) != null
+                if (tool == Tool.ROAD || tool == Tool.RAIL) world.beginBatch()
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> { multi = true; focusReset = true }
             MotionEvent.ACTION_MOVE -> {
@@ -368,7 +447,8 @@ class GameView(private val act: MainActivity) : View(act) {
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (uiDown) { if (e.y > height - barH) toolbarTap(e.x) }
+                if (tool == Tool.ROAD || tool == Tool.RAIL) world.endBatch(if (tool == Tool.ROAD) "дорога" else "рельсы")
+                if (uiDown) { if (e.y > height - barH) toolbarTap(e.x) else miniHit(e.x, e.y)?.let { centerNow(it.first, it.second) } }
                 else if (!dragging && !multi) tap(e.x, e.y)
             }
         }
@@ -413,6 +493,7 @@ class GameView(private val act: MainActivity) : View(act) {
         val t = Tool.entries[(x / (width.toFloat() / Tool.entries.size)).toInt().coerceIn(0, Tool.entries.size - 1)]
         when (t) {
             Tool.SPEED -> speedIdx = (speedIdx + 1) % speeds.size
+            Tool.UNDO -> msg(world.undoLast()?.let { "↶ Отменено: $it (деньги возвращены)" } ?: "Нечего отменять (отмена доступна до конца месяца)")
             Tool.MENU -> act.companyMenu()
             Tool.BUILD -> act.buildMenu()
             else -> { tool = t; routeFrom = null; placeType = null }
@@ -442,13 +523,14 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.RAIL -> netAt(i, RAIL)
             Tool.BUILD -> {
                 val t = placeType ?: return
+                if (ghost != i) { ghost = i; return }
                 val err = w.canPlace(t, x, y)
                 when {
                     err != null -> msg("❌ $err")
                     w.money < t.cost -> msg("❌ Недостаточно денег")
                     else -> {
                         w.place(t, x, y); msg("✅ Построено: ${t.icon} ${t.title}")
-                        tool = Tool.INFO; placeType = null
+                        tool = Tool.INFO; placeType = null; ghost = -1
                     }
                 }
             }

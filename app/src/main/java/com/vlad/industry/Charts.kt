@@ -32,7 +32,7 @@ class ChartView(ctx: Context, private val series: List<Series>, private val labe
         val all = series.flatMap { it.values }
         if (all.size < 2) { c.drawText("Данные появятся через пару месяцев игры", 16 * d, 40 * d, t); return }
         val lo = min(0L, all.min()); val hi = max(1L, all.max())
-        val l = 64 * d; val r = width - 12 * d; val top = 26 * d; val bot = height - 22 * d
+        val l = 64 * d; val r = width - 12 * d; val top = 26 * d + (series.size / 4) * 14 * d; val bot = height - 22 * d
         fun y(v: Long) = bot - (v - lo).toFloat() / (hi - lo) * (bot - top)
         p.strokeWidth = 1f; p.color = Color.rgb(80, 80, 90)
         for (k in 0..4) {
@@ -43,6 +43,7 @@ class ChartView(ctx: Context, private val series: List<Series>, private val labe
         if (lo < 0) { p.color = Color.rgb(160, 160, 160); c.drawLine(l, y(0), r, y(0), p) }
         val n = series.maxOf { it.values.size }
         var lx = l
+        var ly = 17 * d
         for (s in series) {
             p.color = s.color; p.strokeWidth = 2.5f * d
             for (i in 1 until s.values.size) {
@@ -50,9 +51,11 @@ class ChartView(ctx: Context, private val series: List<Series>, private val labe
                 c.drawLine(x0, y(s.values[i - 1]), x1, y(s.values[i]), p)
             }
             p.strokeWidth = 1f
-            c.drawRect(lx, 8 * d, lx + 12 * d, 18 * d, p)
-            c.drawText(s.name, lx + 16 * d, 17 * d, t)
-            lx += t.measureText(s.name) + 34 * d
+            val lw = t.measureText(s.name) + 34 * d
+            if (lx + lw > r) { lx = l; ly += 14 * d }
+            c.drawRect(lx, ly - 9 * d, lx + 12 * d, ly + 1 * d, p)
+            c.drawText(s.name, lx + 16 * d, ly, t)
+            lx += lw
         }
         c.drawText("${n} мес.", r - 50 * d, height - 6 * d, t)
     }

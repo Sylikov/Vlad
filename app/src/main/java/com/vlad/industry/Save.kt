@@ -21,7 +21,7 @@ object Save {
         for (c in w.cities) {
             val j = JSONObject()
             j.put("name", c.name); j.put("x", c.cx); j.put("y", c.cy); j.put("pop", c.pop)
-            j.put("pm", JSONArray(c.priceMult.toList()))
+            j.put("pm", JSONArray(c.priceMult.toList())); j.put("hp", JSONArray(c.histPop))
             j.put("sl", JSONArray(c.soldLast.toList())); j.put("psl", JSONArray(c.playerSoldLast.toList()))
             cs.put(j)
         }
@@ -30,7 +30,7 @@ object Save {
         for (b in w.buildings) {
             val j = JSONObject()
             j.put("id", b.id); j.put("t", b.type.name); j.put("x", b.x); j.put("y", b.y); j.put("o", b.owner)
-            j.put("lv", b.level); j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
+            j.put("lv", b.level); j.put("ad", b.ad); j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
             bs.put(j)
         }
         o.put("buildings", bs)
@@ -38,7 +38,7 @@ object Save {
         for (v in w.vehicles) {
             val j = JSONObject()
             j.put("id", v.id); j.put("t", v.type.name); j.put("f", v.from.id); j.put("to", v.to.id)
-            j.put("g", v.good.name); j.put("c", v.cargo); j.put("d", v.delivered)
+            j.put("g", v.good.name); j.put("bg", v.backGood?.name ?: ""); j.put("bc", v.backCargo); j.put("c", v.cargo); j.put("d", v.delivered)
             vs.put(j)
         }
         o.put("vehicles", vs)
@@ -47,10 +47,11 @@ object Save {
             val j = JSONObject()
             j.put("name", c.name); j.put("color", c.color); j.put("money", c.money); j.put("pl", c.profitLast)
             j.put("goods", JSONArray(c.goods.map { it.name }))
-            j.put("inv", ints(c.inv)); j.put("base", c.base); j.put("tgt", c.target?.name ?: "")
+            j.put("acq", c.acquired); j.put("inv", ints(c.inv)); j.put("base", c.base); j.put("tgt", c.target?.name ?: "")
             co.put(j)
         }
         o.put("companies", co)
+        o.put("res", JSONArray(w.researched.toList()))
         o.put("hm", JSONArray(w.histMoney)); o.put("hv", JSONArray(w.histValue))
         o.put("hp", JSONArray(w.histProfit)); o.put("hs", JSONArray(w.histSales))
         return o.toString()
@@ -62,6 +63,7 @@ object Save {
         N = o.optInt("n", 56)
         val w = World()
         w.startYear = o.optInt("sy", 1900); w.scenario = o.optInt("sc", 0)
+        o.optJSONArray("res")?.let { a -> for (i in 0 until a.length()) w.researched.add(a.getString(i)) }
         for ((k, l) in listOf("hm" to w.histMoney, "hv" to w.histValue, "hp" to w.histProfit, "hs" to w.histSales))
             o.optJSONArray(k)?.let { a -> for (i in 0 until a.length()) l.add(a.getLong(i)) }
         parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit)
@@ -73,6 +75,7 @@ object Save {
         for (i in 0 until cs.length()) {
             val j = cs.getJSONObject(i)
             val c = City(j.getString("name"), j.getInt("x"), j.getInt("y"), j.getInt("pop"))
+            j.optJSONArray("hp")?.let { a -> for (k in 0 until a.length()) c.histPop.add(a.getLong(k)) }
             val pm = j.getJSONArray("pm"); for (k in 0 until minOf(pm.length(), c.priceMult.size)) c.priceMult[k] = pm.getDouble(k)
             val sl = j.getJSONArray("sl"); for (k in 0 until minOf(sl.length(), c.soldLast.size)) c.soldLast[k] = sl.getInt(k)
             val psl = j.getJSONArray("psl"); for (k in 0 until minOf(psl.length(), c.playerSoldLast.size)) c.playerSoldLast[k] = psl.getInt(k)
@@ -82,7 +85,7 @@ object Save {
         for (i in 0 until bs.length()) {
             val j = bs.getJSONObject(i)
             val b = Building(j.getInt("id"), BType.valueOf(j.getString("t")), j.getInt("x"), j.getInt("y"), j.getInt("o"))
-            b.level = j.optInt("lv", 1); b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
+            b.level = j.optInt("lv", 1); b.ad = j.optInt("ad"); b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
             b.revLast = j.optLong("rl"); b.producedLast = j.optInt("pl")
             if (b.type.kind == Kind.SHOP) b.city = w.cityNear(b.x, b.y)
             w.buildings.add(b); w.bById[b.id] = b; for ((tx, ty) in b.tiles()) w.bld[w.idx(tx, ty)] = b.id
@@ -92,7 +95,8 @@ object Save {
             val j = vs.getJSONObject(i)
             val f = w.bById[j.getInt("f")] ?: continue
             val t = w.bById[j.getInt("to")] ?: continue
-            val v = Vehicle(j.getInt("id"), VType.valueOf(j.getString("t")), f, t, Good.valueOf(j.getString("g")))
+            val v = Vehicle(j.getInt("id"), VType.valueOf(j.getString("t")), f, t, Good.valueOf(j.getString("g")), j.optString("bg").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) })
+            v.backCargo = j.optInt("bc")
             v.cargo = j.getInt("c"); v.delivered = j.optInt("d")
             w.vehicles.add(v)
         }
@@ -102,10 +106,11 @@ object Save {
             val c = Company(j.getString("name"), j.getInt("color"))
             c.money = j.getLong("money"); c.profitLast = j.optLong("pl")
             j.optString("inv").takeIf { it.isNotEmpty() }?.let { parseInts(it, c.inv) }
-            c.base = j.optInt("base"); c.target = j.optString("tgt").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) }
+            c.acquired = j.optBoolean("acq"); c.base = j.optInt("base"); c.target = j.optString("tgt").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) }
             val g = j.getJSONArray("goods"); for (k in 0 until g.length()) c.goods.add(Good.valueOf(g.getString(k)))
             w.companies.add(c)
         }
+        w.updateEra()
         return w
     }
 }
