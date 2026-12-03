@@ -80,9 +80,9 @@ class GameView(private val act: MainActivity) : View(act) {
         drawFloaters(canvas)
         drawTutorialTarget(canvas)
         canvas.restore()
+        drawTutorial(canvas)
         drawHud(canvas)
         drawMinimap(canvas)
-        drawTutorial(canvas)
         if (world.gameOver) act.onGameOver()
         postInvalidateOnAnimation()
     }
@@ -343,9 +343,9 @@ class GameView(private val act: MainActivity) : View(act) {
         // messages
         val now = System.currentTimeMillis()
         text.textSize = 13 * dens
-        var yy = topH + 20 * dens + tutH
-        for ((m, t) in w.messages) {
-            if (now - t > 9000) continue
+        val tutOn = w.tutStep in Tutorial.steps.indices
+        var yy = topH + 20 * dens + (if (tutOn) tutH else 0f)
+        for ((m, t) in w.messages.filter { now - it.second <= 9000 }.takeLast(3)) {
             val tw = text.measureText(m)
             fill.color = Color.argb(160, 0, 0, 0)
             c.drawRoundRect(RectF(8 * dens, yy - 15 * dens, 16 * dens + tw, yy + 5 * dens), 8f, 8f, fill)

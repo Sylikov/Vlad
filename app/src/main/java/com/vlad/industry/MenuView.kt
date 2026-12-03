@@ -87,7 +87,7 @@ class MenuView(private val act: MainActivity, private val canContinue: Boolean) 
         val bw = minOf(360 * d, w * 0.8f); val bh = minOf(52 * d, (h - 12 * d - by - gap * 3) / 4)
         for (b in buttons) {
             b.r.set(w / 2 - bw / 2, by, w / 2 + bw / 2, by + bh)
-            p.color = when { !b.enabled -> Color.argb(110, 40, 40, 50); b === pressed -> Color.argb(240, 70, 130, 200); else -> Color.argb(215, 30, 30, 45) }
+            p.color = when { !b.enabled -> Color.argb(190, 40, 40, 50); b === pressed -> Color.argb(240, 70, 130, 200); else -> Color.argb(238, 30, 30, 45) }
             c.drawRoundRect(b.r, 14 * d, 14 * d, p)
             t.color = if (b.enabled) Color.WHITE else Color.GRAY
             t.textSize = minOf(18 * d, bh * 0.36f); c.drawText(b.label, w / 2, by + bh * 0.47f, t)
