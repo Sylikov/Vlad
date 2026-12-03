@@ -43,3 +43,8 @@
 - Soil fertility and deposit richness vary across the map; the placement preview shows them.
 - Shop prices per product: cheaper means more buyers; competitors undercut you.
 - New map style: warm palette, soil colour shows fertility, multi-storey city centres and cottages.
+
+## v0.8
+- Larger maps: 96×96 by default, 64/96/128 in custom games; cities placed farther apart.
+- Pixel-art sprites for buildings and vehicles (assets/px, 16×16), from the Angais/pixel-art-atlas-1.4m dataset (CC0).
+  The sprites are AI-generated (Krea); check the Krea community licence terms before a commercial release.

@@ -45,7 +45,7 @@ class MainActivity : Activity() {
 
     fun startTutorial() {
         Tutorial.reset()
-        val w = newWorld(0, 56, 6, 2, 1900, 150_000, 0)
+        val w = newWorld(0, 80, 5, 2, 1900, 150_000, 0)
         w.tutStep = 0
         start(w, help = false)
         view.centerOn(w.cities[0].cx + 5f, w.cities[0].cy + 3f)
@@ -75,13 +75,13 @@ class MainActivity : Activity() {
             if (k == 0) customDialog() else difficultyDialog { dif ->
                 val sc = SCENARIOS[k]
                 val ai = if (k == 4) 4 else 3
-                start(newWorld(k, 56, if (k == 3) 8 else 6, ai, sc.year, sc.money, dif))
+                start(newWorld(k, 96, if (k == 3) 8 else 6, ai, sc.year, sc.money, dif))
             }
         }.also { if (!first) it.setNegativeButton("Отмена", null) })
     }
 
     private fun customDialog() {
-        val sizes = intArrayOf(40, 56, 72); val sizeN = arrayOf("Маленькая 40×40 (4 города)", "Средняя 56×56 (6 городов)", "Большая 72×72 (9 городов)")
+        val sizes = intArrayOf(64, 96, 128); val sizeN = arrayOf("Маленькая 64×64 (4 города)", "Средняя 96×96 (6 городов)", "Большая 128×128 (9 городов)")
         val cityN = intArrayOf(4, 6, 9)
         show(dlg("Размер карты").setItems(sizeN) { _, s ->
             val ais = arrayOf("Без конкурентов", "1 конкурент", "2 конкурента", "3 конкурента", "4 конкурента", "5 конкурентов")

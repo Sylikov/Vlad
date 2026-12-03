@@ -22,6 +22,7 @@ enum class Tool(val icon: String, val label: String) {
 
 @SuppressLint("ViewConstructor")
 class GameView(private val act: MainActivity) : View(act) {
+    init { Sprites.init(act) }
     var world: World = act.world
     private val TW = 64f
     private val TH = 32f
@@ -305,7 +306,7 @@ class GameView(private val act: MainActivity) : View(act) {
                         if (b.idleReason.isEmpty() && w.day % 2 == 0) { fill.color = Color.argb(120, 220, 220, 220); c.drawCircle(bx + 18, by - h - 32, 5f, fill) }
                     }
                     text.textSize = if (b.size > 1) 26f else 18f; text.textAlign = Paint.Align.CENTER
-                    c.drawText(b.type.icon, bx, by - h + 6, text)
+                    if (!Sprites.draw(c, Sprites.keyOf(b.type), bx, by - h - 2, if (b.size > 1) 36f else 26f)) c.drawText(b.type.icon, bx, by - h + 6, text)
                     if (b.level > 1) { text.textSize = 11f; c.drawText("★".repeat(b.level - 1), bx, by - h + 20, text) }
                     if (b.owner == 0 && b.type.output != null) {
                         val badge = when {
@@ -360,13 +361,16 @@ class GameView(private val act: MainActivity) : View(act) {
                 val lift = if (v.type.net == AIR && (v.state == VState.GO || v.state == VState.BACK)) 40f else 0f
                 if (lift > 0) { fill.color = Color.argb(70, 0, 0, 0); c.drawOval(RectF(sx - 8, sy - 3, sx + 8, sy + 3), fill) }
                 text.textSize = if (v.type.net == AIR) 20f else 22f; text.textAlign = Paint.Align.CENTER
-                c.drawText(v.type.icon, sx, sy - lift, text)
+                if (!Sprites.draw(c, Sprites.keyOf(v.type), sx, sy - lift - 8, 24f, (bx - ax) - (by - ay) < 0)) c.drawText(v.type.icon, sx, sy - lift, text)
                 continue
             }
-            fill.color = v.type.color
             val r = if (v.type.net == RAIL) 8f else 5f
-            c.drawRoundRect(RectF(sx - r, sy - r - 6, sx + r, sy - 1), 3f, 3f, fill)
-            if (v.cargo > 0) { fill.color = Color.rgb(255, 200, 60); c.drawRect(sx - r + 2, sy - r - 9, sx + r - 2, sy - r - 5, fill) }
+            val flip = (bx - ax) - (by - ay) < 0 // sprites face right on screen; flip when moving left
+            if (!Sprites.draw(c, Sprites.keyOf(v.type), sx, sy - 8, if (v.type.net == RAIL) 22f else 16f, flip)) {
+                fill.color = v.type.color
+                c.drawRoundRect(RectF(sx - r, sy - r - 6, sx + r, sy - 1), 3f, 3f, fill)
+            }
+            if (v.cargo > 0) { fill.color = Color.rgb(255, 200, 60); c.drawRect(sx - r + 2, sy - r - 13, sx + r - 2, sy - r - 10, fill) }
             if (v.stuck) { text.textSize = 12f; text.textAlign = Paint.Align.CENTER; c.drawText("⚠", sx, sy - 18, text) }
         }
     }
@@ -548,9 +552,9 @@ class GameView(private val act: MainActivity) : View(act) {
                     w.house[i] != -1 -> Color.rgb(230, 120, 90)
                     w.net[i] and RAIL != 0 -> Color.rgb(120, 80, 50)
                     w.net[i] and ROAD != 0 -> Color.rgb(150, 150, 150)
-                    w.terrain[i] == T_WATER -> Color.rgb(70, 155, 220)
-                    w.terrain[i] == T_FOREST -> Color.rgb(50, 110, 40)
-                    else -> Color.rgb(110, 165, 60)
+                    w.terrain[i] == T_WATER -> Color.rgb(52, 118, 136)
+                    w.terrain[i] == T_FOREST -> Color.rgb(74, 104, 52)
+                    else -> { val f = ((w.rich[i] - 50) / 110f).coerceIn(0f, 1f); Color.rgb((196 - 70 * f).toInt(), (178 - 12 * f).toInt(), (104 - 40 * f).toInt()) }
                 })
             }
             mini = bm
