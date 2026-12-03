@@ -286,7 +286,7 @@ class World {
     /** Distance (Chebyshev) from the tile to the nearest city centre. */
     fun cityDist(x: Int, y: Int): Int = cities.minOfOrNull { max(abs(it.cx - x), abs(it.cy - y)) } ?: 99
     /** Radius around a city centre where industry is forbidden (grows with the city). */
-    fun zoneR(c: City) = (5 + c.pop / 6000).coerceAtMost(10)
+    fun zoneR(c: City) = cityR(c) + 3
     /** Land price multiplier: expensive near cities, cheap far away. */
     fun landMult(x: Int, y: Int): Double {
         val d = cityDist(x, y)
@@ -600,33 +600,56 @@ class World {
         return true
     }
 
+    /** City radius in tiles: grows with population. */
+    fun cityR(c: City) = (2 + Math.sqrt(c.pop.toDouble()).toInt() / 24).coerceAtMost(14)
+
+    /** IG2-style city: a street grid every 4 tiles with dense blocks of buildings between the streets. */
     fun growHouses(ci: Int) {
         val c = cities[ci]
-        val target = c.pop / 450 + 1
-        var have = house.count { it == ci }
+        val R = cityR(c)
+        // streets
+        for (y in c.cy - R..c.cy + R) for (x in c.cx - R..c.cx + R) {
+            if (!inMap(x, y)) continue
+            if ((x - c.cx) % 4 != 0 && (y - c.cy) % 4 != 0) continue
+            val i = idx(x, y)
+            if (net[i] != 0 || house[i] != -1 || bld[i] != -1 || field[i] != -1 || terrain[i] == T_WATER) continue
+            if (cityOwner(x, y) != ci) continue
+            net[i] = ROAD; deposit[i] = D_NONE; if (terrain[i] == T_FOREST) terrain[i] = T_GRASS
+            netVersion++
+        }
+        val target = c.pop / 110 + 6
+        var have = 0
+        for (y in c.cy - R..c.cy + R) for (x in c.cx - R..c.cx + R) if (inMap(x, y) && house[idx(x, y)] == ci) have++
         if (have >= target) return
-        // candidates: free grass near the center or along roads; road-side lots preferred
         val cand = ArrayList<Pair<Int, Int>>()
-        for (y in c.cy - 9..c.cy + 9) for (x in c.cx - 9..c.cx + 9) {
+        for (y in c.cy - R..c.cy + R) for (x in c.cx - R..c.cx + R) {
             if (!inMap(x, y)) continue
             val i = idx(x, y)
-            if (house[i] != -1 || net[i] != 0 || bld[i] != -1 || field[i] != -1 || terrain[i] != T_GRASS) continue
+            if (house[i] != -1 || net[i] != 0 || bld[i] != -1 || field[i] != -1 || terrain[i] == T_WATER) continue
+            if (cityOwner(x, y) != ci) continue
             val d = max(abs(x - c.cx), abs(y - c.cy))
             val road = neighbors4(x, y).any { net[it] and ROAD != 0 }
-            if (d > 3 && !road) continue
-            if (d > 2 && (x * 3 + y * 7) % 6 == 0) continue // leave gaps
-            if (cityNear(x, y) != ci) continue
-            cand.add(i to d * 2 - (if (road) 3 else 0))
+            cand.add(i to d * 3 - (if (road) 2 else 0))
         }
         cand.sortBy { it.second }
-        for ((i, _) in cand) { if (have >= target) break; house[i] = ci; have++ }
+        for ((i, _) in cand) { if (have >= target) break; house[i] = ci; terrain[i] = T_GRASS; deposit[i] = D_NONE; have++ }
+    }
+
+    /** Which city a tile belongs to (nearest centre within its radius). */
+    fun cityOwner(x: Int, y: Int): Int {
+        var best = -1; var bd = 999
+        for ((i, c) in cities.withIndex()) {
+            val d = max(abs(c.cx - x), abs(c.cy - y))
+            if (d <= cityR(c) && d < bd) { bd = d; best = i }
+        }
+        return best
     }
 
     fun cityNear(x: Int, y: Int): Int {
         var best = -1; var bd = 99
         for ((i, c) in cities.withIndex()) {
             val d = max(abs(c.cx - x), abs(c.cy - y))
-            if (d <= 6 && d < bd) { bd = d; best = i }
+            if (d <= cityR(c) + 1 && d < bd) { bd = d; best = i }
         }
         return best
     }
@@ -638,7 +661,7 @@ class World {
         for ((tx, ty) in probe.tiles()) {
             if (!inMap(tx, ty)) return "За пределами карты"
             val i = idx(tx, ty)
-            if (bld[i] != -1 || house[i] != -1) return "Место занято (здание ${sz}×${sz})"
+            if (bld[i] != -1 || (house[i] != -1 && t.kind != Kind.SHOP)) return "Место занято (здание ${sz}×${sz})"
             if (net[i] != 0) return "Здесь дорога или рельсы"
             if (terrain[i] == T_WATER) return "Нельзя строить на воде"
             if (terrain[i] == T_FOREST) return if (t.need == Need.FOREST_ADJ) "Ставьте рядом с лесом, а не в лесу" else "Сначала вырубите лес (снос)"
@@ -650,7 +673,10 @@ class World {
             Need.COAL -> if (!anyDep(D_COAL)) return "Нужно месторождение угля"
             Need.SAND -> if (!anyDep(D_SAND)) return "Нужно месторождение песка"
             Need.OIL -> if (!anyDep(D_OIL)) return "Нужно месторождение нефти"
-            Need.NEAR_CITY -> if (cityNear(x, y) < 0) return "Магазин нужно ставить в городе"
+            Need.NEAR_CITY -> {
+                if (cityNear(x, y) < 0) return "Магазин нужно ставить в городе"
+                if (probe.perimeter().none { net[idx(it.first, it.second)] and ROAD != 0 }) return "Магазин должен выходить на улицу"
+            }
             Need.WATER_ADJ -> if (probe.perimeter().none { terrain[idx(it.first, it.second)] == T_WATER }) return "Порт должен стоять у воды"
             Need.RAIL_ADJ -> if (probe.perimeter().none { net[idx(it.first, it.second)] and RAIL != 0 }) return "Станция должна примыкать к рельсам"
             Need.GRASS -> {}
@@ -674,7 +700,7 @@ class World {
         val b = Building(nextId++, t, x, y, owner)
         if (t.kind == Kind.SHOP) b.city = cityNear(x, y)
         buildings.add(b); bById[b.id] = b
-        for ((tx, ty) in b.tiles()) bld[idx(tx, ty)] = b.id
+        for ((tx, ty) in b.tiles()) { bld[idx(tx, ty)] = b.id; house[idx(tx, ty)] = -1 }
         if (t.isHub) netVersion++
         claimFields(b)
         if (owner == 0) {

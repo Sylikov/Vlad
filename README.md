@@ -48,3 +48,8 @@
 - Larger maps: 96×96 by default, 64/96/128 in custom games; cities placed farther apart.
 - Pixel-art sprites for buildings and vehicles (assets/px, 16×16), from the Angais/pixel-art-atlas-1.4m dataset (CC0).
   The sprites are AI-generated (Krea); check the Krea community licence terms before a commercial release.
+
+## v0.9
+- Cities in the IG2 style: a street grid every 4 tiles with dense blocks between the streets, a town hall, a church, a square and parks.
+  Cities expand block by block as they grow; the industrial zone grows with them.
+- Shops are built on a city lot facing a street (they replace a house).

@@ -115,7 +115,7 @@ class GameView(private val act: MainActivity) : View(act) {
                 T_WATER -> { val shore = (x > 0 && w.terrain[i - 1] != T_WATER) || (y > 0 && w.terrain[i - N] != T_WATER)
                     if (shore) Color.rgb(96, 168, 168) else if ((x * 3 + y + w.day / 3) % 11 == 0) Color.rgb(70, 140, 150) else Color.rgb(52, 118, 136) }
                 T_FOREST -> Color.rgb(74 + hsh, 104 + hsh, 52)
-                else -> { // painted look: fertile land is lush, poor land is dry and ochre
+                else -> if (w.house[i] != -1) Color.rgb(176 + hsh, 168 + hsh, 150 + hsh) else { // painted look: fertile land is lush, poor land is dry and ochre
                     val f = ((w.rich[i] - 50) / 110f).coerceIn(0f, 1f)
                     Color.rgb((196 - 70 * f).toInt() + hsh * 2, (178 - 12 * f).toInt() + hsh * 2, (104 - 40 * f).toInt() + hsh)
                 }
@@ -233,8 +233,29 @@ class GameView(private val act: MainActivity) : View(act) {
         val hv = (x * 7919 + y * 104729) and 0x7fffffff
         val d = max(abs(x - city.cx), abs(y - city.cy))
         val year = world.year()
-        val core = (2 + city.pop / 9000).coerceAtMost(6)
+        val core = (1 + city.pop / 7000).coerceAtMost(world.cityR(city) - 1)
         val wall = walls[hv % walls.size]
+        val cx0 = isoX(x + 0.5f, y + 0.5f); val cy0 = isoY(x + 0.5f, y + 0.5f)
+        if (x == city.cx + 1 && y == city.cy + 1) { // square with a fountain
+            fill.color = Color.rgb(205, 196, 176); diamond(x + 0.08f, y + 0.08f, 0.84f, 0.84f); c.drawPath(path, fill)
+            fill.color = Color.rgb(120, 170, 200); c.drawOval(RectF(cx0 - 8, cy0 - 4, cx0 + 8, cy0 + 4), fill)
+            fill.color = Color.rgb(230, 240, 250); c.drawCircle(cx0, cy0 - 5, 2.5f, fill)
+            return
+        }
+        if (x == city.cx - 1 && y == city.cy - 1) { // church
+            box(c, x, y, 0.6f, 18f, Color.rgb(150, 70, 60), Color.rgb(240, 232, 214))
+            box(c, x, y, 0.26f, 40f, Color.rgb(200, 170, 60), Color.rgb(240, 232, 214))
+            fill.color = Color.rgb(200, 170, 60); c.drawRect(cx0 - 1, cy0 - 54, cx0 + 1, cy0 - 44, fill); c.drawRect(cx0 - 4, cy0 - 51, cx0 + 4, cy0 - 49, fill)
+            return
+        }
+        if (hv % 13 == 0 && d > 1) { // small park
+            fill.color = Color.rgb(110, 160, 80); diamond(x + 0.06f, y + 0.06f, 0.88f, 0.88f); c.drawPath(path, fill)
+            for ((dx, dy) in arrayOf(-8f to -1f, 7f to 2f)) {
+                fill.color = Color.rgb(90, 60, 30); c.drawRect(cx0 + dx - 1, cy0 + dy - 6, cx0 + dx + 1, cy0 + dy, fill)
+                fill.color = Color.rgb(56, 120, 50); c.drawCircle(cx0 + dx, cy0 + dy - 9, 6f, fill)
+            }
+            return
+        }
         if (x == city.cx && y == city.cy) { // town hall
             box(c, x, y, 0.78f, 34f, Color.rgb(70, 110, 90), Color.rgb(236, 228, 210))
             val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
