@@ -30,6 +30,7 @@ class GameView(private val act: MainActivity) : View(act) {
     var tool = Tool.INFO
     var placeType: BType? = null
     var routeFrom: Building? = null
+    val routeStops = ArrayList<Building>()
     var speedIdx = 1
     private val speeds = intArrayOf(0, 1, 2, 4)
     private val dens = resources.displayMetrics.density
@@ -121,11 +122,48 @@ class GameView(private val act: MainActivity) : View(act) {
                 val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
                 c.drawCircle(cx - 8, cy, 4f, fill); c.drawCircle(cx + 6, cy - 3, 3f, fill); c.drawCircle(cx + 2, cy + 5, 3.5f, fill)
             }
+            if (w.field[i] != -1) drawField(c, x, y, w.field[i])
             if (w.net[i] != 0) drawNet(c, x, y, i)
             if (i == cursor) {
                 stroke.color = Color.YELLOW; stroke.strokeWidth = 2f
                 diamond(x.toFloat(), y.toFloat()); c.drawPath(path, stroke)
             }
+        }
+    }
+
+    private fun drawField(c: Canvas, x: Int, y: Int, farmId: Int) {
+        val farm = world.bById[farmId] ?: return
+        val m = (world.day % 360) / 30
+        val t = farm.type
+        if (t == BType.ORCHARD) {
+            for ((dx, dy) in arrayOf(0.3f to 0.3f, 0.7f to 0.35f, 0.35f to 0.72f, 0.72f to 0.7f)) {
+                val tx = isoX(x + dx, y + dy); val ty = isoY(x + dx, y + dy)
+                fill.color = Color.rgb(90, 60, 30); c.drawRect(tx - 1, ty - 6, tx + 1, ty, fill)
+                fill.color = if (m in 11..12 || m <= 1) Color.rgb(120, 110, 80) else Color.rgb(46, 125, 50); c.drawCircle(tx, ty - 8, 5f, fill)
+                if (m == 8 || m == 9) { fill.color = Color.rgb(229, 57, 53); c.drawCircle(tx + 2, ty - 8, 1.8f, fill); c.drawCircle(tx - 2, ty - 6, 1.8f, fill) }
+            }
+            return
+        }
+        if (!t.isCrop) { // pasture with animals
+            fill.color = Color.argb(70, 220, 255, 200); diamond(x + 0.05f, y + 0.05f, 0.9f, 0.9f); c.drawPath(path, fill)
+            val col = when (t) { BType.CHICKEN_FARM -> Color.rgb(250, 250, 240); BType.PIG_FARM -> Color.rgb(244, 170, 180); else -> Color.rgb(90, 70, 60) }
+            val ph = ((world.day / 3 + x * 7 + y * 3) % 5) / 10f
+            fill.color = col
+            c.drawCircle(isoX(x + 0.3f + ph, y + 0.5f), isoY(x + 0.3f + ph, y + 0.5f), if (t == BType.CHICKEN_FARM) 2f else 3.5f, fill)
+            c.drawCircle(isoX(x + 0.6f, y + 0.25f + ph), isoY(x + 0.6f, y + 0.25f + ph), if (t == BType.CHICKEN_FARM) 2f else 3.5f, fill)
+            return
+        }
+        val col = when (m) {
+            in 2..4 -> Color.rgb(139, 195, 74)
+            5 -> Color.rgb(104, 159, 56)
+            in 6..8 -> if (t == BType.COTTON_FARM) Color.rgb(245, 245, 245) else Color.rgb(240, 200, 70)
+            else -> Color.rgb(141, 110, 75)
+        }
+        fill.color = shade(col, 0.8f); diamond(x + 0.04f, y + 0.04f, 0.92f, 0.92f); c.drawPath(path, fill)
+        stroke.color = col; stroke.strokeWidth = 3f
+        for (k in 1..4) {
+            val f = k / 5f
+            c.drawLine(isoX(x + f, y + 0.1f), isoY(x + f, y + 0.1f), isoX(x + f, y + 0.9f), isoY(x + f, y + 0.9f), stroke)
         }
     }
 
@@ -224,7 +262,8 @@ class GameView(private val act: MainActivity) : View(act) {
                     if (b.level > 1) { text.textSize = 11f; c.drawText("★".repeat(b.level - 1), bx, by - h + 20, text) }
                     if (b.owner == 0 && b.type.output != null) {
                         val badge = when {
-                            b.idleReason.startsWith("не") -> "❗"
+                            b.idleReason.startsWith("не х") -> "❗"
+                            b.idleReason == "не сезон" -> "💤"
                             b.idleReason.startsWith("склад") -> "📦"
                             w.vehicles.none { it.from === b } -> "❓"
                             else -> null
@@ -234,9 +273,14 @@ class GameView(private val act: MainActivity) : View(act) {
                             text.textSize = 13f; c.drawText(badge, bx - 20, by - h - 7, text)
                         }
                     }
-                    if (b === routeFrom) {
+                    if (b === routeFrom || b in routeStops) {
                         stroke.color = Color.YELLOW; stroke.strokeWidth = 3f
                         diamond(b.x.toFloat(), b.y.toFloat(), s2, s2); c.drawPath(path, stroke)
+                        val n = routeStops.indexOf(b)
+                        if (n >= 0) {
+                            fill.color = Color.rgb(255, 213, 79); c.drawCircle(bx, by - h - 30, 11f, fill)
+                            text.color = Color.BLACK; text.textSize = 14f; c.drawText("${n + 1}", bx, by - h - 25, text); text.color = Color.WHITE
+                        }
                     }
                 }
             }
@@ -315,7 +359,7 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.ROAD -> "Ведите пальцем, чтобы прокладывать дорогу (${ROAD_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.RAIL -> "Ведите пальцем, чтобы прокладывать рельсы (${RAIL_COST} \$/клетка). Двумя пальцами — двигать карту."
             Tool.BUILD -> placeType?.let { "Нажмите на клетку — появится предпросмотр ${it.icon} ${it.title}; нажмите ещё раз, чтобы построить" } ?: "Выберите здание"
-            Tool.ROUTE -> if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ" + (routeFrom!!.type.output?.let { " для «${it.title}»" } ?: "")
+            Tool.ROUTE -> if (routeStops.isNotEmpty()) "Остановки: " + routeStops.joinToString(" → ") { it.type.icon } + ". Нажмите следующее здание или первую остановку, чтобы завершить" else if (routeFrom == null) "Маршрут: нажмите на здание-ОТПРАВИТЕЛЬ" else "Маршрут: нажмите на здание-ПОЛУЧАТЕЛЬ" + (routeFrom!!.type.output?.let { " для «${it.title}»" } ?: "")
             Tool.BULLDOZE -> "Снос: нажмите на дорогу, рельсы, лес или своё здание"
             else -> ""
         }
@@ -591,7 +635,7 @@ class GameView(private val act: MainActivity) : View(act) {
             Tool.UNDO -> msg(world.undoLast()?.let { "↶ Отменено: $it (деньги возвращены)" } ?: "Нечего отменять (отмена доступна до конца месяца)")
             Tool.MENU -> act.companyMenu()
             Tool.BUILD -> act.buildMenu()
-            else -> { tool = t; routeFrom = null; placeType = null }
+            else -> { tool = t; routeFrom = null; placeType = null; routeStops.clear() }
         }
     }
 
@@ -631,6 +675,15 @@ class GameView(private val act: MainActivity) : View(act) {
             }
             Tool.ROUTE -> {
                 if (b == null || b.owner != 0) { msg("Выберите своё здание"); return }
+                if (routeStops.isNotEmpty()) {
+                    when {
+                        b === routeStops[0] -> act.configureStops(routeStops.toList())
+                        b === routeStops.last() -> msg("Это здание уже последняя остановка")
+                        routeStops.size >= 8 -> msg("Не больше 8 остановок")
+                        else -> routeStops.add(b)
+                    }
+                    return
+                }
                 val from = routeFrom
                 if (from == null) {
                     if (b.type.output == null && b.type.kind != Kind.WAREHOUSE) { msg("Отправителем может быть производство или склад"); return }

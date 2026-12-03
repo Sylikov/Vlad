@@ -6,7 +6,7 @@ import org.json.JSONObject
 object Save {
     private fun ints(a: IntArray) = a.joinToString(",")
     private fun parseInts(s: String, into: IntArray) {
-        val p = s.split(","); for (i in into.indices) into[i] = p[i].toInt()
+        val p = s.split(","); for (i in 0 until minOf(into.size, p.size)) into[i] = p[i].toInt()
     }
 
     fun toJson(w: World): String {
@@ -37,8 +37,10 @@ object Save {
         val vs = JSONArray()
         for (v in w.vehicles) {
             val j = JSONObject()
-            j.put("id", v.id); j.put("t", v.type.name); j.put("f", v.from.id); j.put("to", v.to.id)
-            j.put("g", v.good.name); j.put("bg", v.backGood?.name ?: ""); j.put("bc", v.backCargo); j.put("c", v.cargo); j.put("d", v.delivered)
+            j.put("id", v.id); j.put("t", v.type.name)
+            j.put("st", JSONArray(v.stops.map { s -> JSONArray(listOf(s.b.id, s.load?.name ?: "")) }))
+            j.put("hold", ints(v.hold))
+            j.put("d", v.delivered)
             vs.put(j)
         }
         o.put("vehicles", vs)
@@ -94,11 +96,25 @@ object Save {
         val vs = o.getJSONArray("vehicles")
         for (i in 0 until vs.length()) {
             val j = vs.getJSONObject(i)
-            val f = w.bById[j.getInt("f")] ?: continue
-            val t = w.bById[j.getInt("to")] ?: continue
-            val v = Vehicle(j.getInt("id"), VType.valueOf(j.getString("t")), f, t, Good.valueOf(j.getString("g")), j.optString("bg").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) })
-            v.backCargo = j.optInt("bc")
-            v.cargo = j.getInt("c"); v.delivered = j.optInt("d")
+            val vt = VType.valueOf(j.getString("t"))
+            val stops = ArrayList<Stop>()
+            val sa = j.optJSONArray("st")
+            if (sa != null) {
+                for (k in 0 until sa.length()) {
+                    val e = sa.getJSONArray(k)
+                    val b = w.bById[e.getInt(0)] ?: continue
+                    stops.add(Stop(b, e.getString(1).takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) }))
+                }
+            } else {
+                val f = w.bById[j.getInt("f")] ?: continue
+                val t = w.bById[j.getInt("to")] ?: continue
+                stops.add(Stop(f, Good.valueOf(j.getString("g"))))
+                stops.add(Stop(t, j.optString("bg").takeIf { it.isNotEmpty() }?.let { Good.valueOf(it) }))
+            }
+            if (stops.size < 2) continue
+            val v = Vehicle(j.getInt("id"), vt, stops)
+            j.optString("hold").takeIf { it.isNotEmpty() }?.let { parseInts(it, v.hold) }
+            v.delivered = j.optInt("d")
             w.vehicles.add(v)
         }
         val co = o.getJSONArray("companies")
@@ -111,6 +127,7 @@ object Save {
             val g = j.getJSONArray("goods"); for (k in 0 until g.length()) c.goods.add(Good.valueOf(g.getString(k)))
             w.companies.add(c)
         }
+        for (b in w.buildings) w.claimFields(b)
         w.updateEra()
         return w
     }

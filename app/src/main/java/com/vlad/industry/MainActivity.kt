@@ -144,13 +144,14 @@ class MainActivity : Activity() {
         val y = world.year()
         val types = BType.entries.filter { world.typeAvail(it) }
         val groups = listOf(Kind.RAW to "Добыча сырья", Kind.FACTORY to "Заводы", Kind.SHOP to "Торговля")
-        val labels = arrayOf("⛏ Добыча сырья", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Торговля", "🚉 Логистика: склады, станции, порты, аэропорты")
+        val labels = arrayOf("🌾 Фермы и сады", "⛏ Добыча сырья (лес, шахты, нефть)", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Магазины", "🚉 Логистика: склады, станции, порты, аэропорты")
         show(dlg("Строительство").setItems(labels) { _, which ->
             val list = when (which) {
-                0 -> types.filter { it.kind == Kind.RAW }
-                1 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false }
-                2 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true }
-                3 -> types.filter { it.kind == Kind.SHOP }
+                0 -> types.filter { it.isFarm }
+                1 -> types.filter { it.kind == Kind.RAW && !it.isFarm }
+                2 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false }
+                3 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true }
+                4 -> types.filter { it.kind == Kind.SHOP }.sortedBy { if (it == BType.SHOP) 1 else 0 }
                 else -> types.filter { it.kind == Kind.WAREHOUSE || it.isHub }
             }
             pickBuilding(list)
@@ -188,7 +189,60 @@ class MainActivity : Activity() {
             val vt = list[w]
             if (vt.net == ROAD && world.findPath(from, to, ROAD) == null) { offerAutoRoad(from, to, g, vt); return@setItems }
             askBack(from, to, g, vt)
-        }.setNegativeButton("Отмена") { _, _ -> view.routeFrom = null })
+        }.setNegativeButton("Отмена") { _, _ -> view.routeFrom = null }
+            .setNeutralButton("＋ Остановки") { _, _ ->
+                view.routeStops.clear(); view.routeStops.add(from); view.routeStops.add(to)
+                view.msg("Маршрут с остановками: нажимайте следующие здания; чтобы завершить — нажмите первую остановку")
+            })
+    }
+
+    /** Configure what to load at each stop of a multi-stop route, then choose the vehicle. */
+    fun configureStops(bs: List<Building>) {
+        val loads = arrayOfNulls<Good>(bs.size)
+        fun ask(i: Int) {
+            if (i == bs.size) { chooseRouteVehicle(bs.mapIndexed { k, b -> Stop(b, loads[k]) }); return }
+            val b = bs[i]
+            val opts = world.loadable(b)
+            if (opts.isEmpty()) { ask(i + 1); return }
+            val items = (listOf("Ничего — только разгрузка") + opts.map { "${it.icon} ${it.title} (есть ${b.stock[it.ordinal]})" }).toTypedArray()
+            show(dlg("Остановка ${i + 1}: ${b.type.title}\nЧто грузить?").setItems(items) { _, k -> loads[i] = if (k == 0) null else opts[k - 1]; ask(i + 1) }
+                .setNegativeButton("Отмена") { _, _ -> view.routeStops.clear(); view.routeFrom = null })
+        }
+        ask(0)
+    }
+
+    private fun chooseRouteVehicle(stops: List<Stop>) {
+        // warn about goods nobody on the route accepts
+        val orphan = stops.mapNotNull { it.load }.filter { g -> stops.none { s -> s.load != g && world.accepts(s.b, g) } }
+        val list = VType.entries.filter { world.vAvail(it) }
+        val items = list.map { v -> "${v.icon} ${v.title} — ${fmt(v.cost)} \$\n    ${v.netName}, груз ${v.cap}, скорость ${v.speed}" }.toTypedArray()
+        val title = stops.joinToString(" → ") { it.b.type.icon } + " ↺" + if (orphan.isNotEmpty()) "\n⚠ Никто на маршруте не принимает: ${orphan.joinToString { it.title }}" else ""
+        show(dlg(title).setItems(items) { _, k ->
+            val vt = list[k]
+            if (vt.net == ROAD) {
+                val tiles = LinkedHashSet<Int>(); var cost = 0L; var fail = false
+                for (i in stops.indices) {
+                    val a = stops[i].b; val b = stops[(i + 1) % stops.size].b
+                    if (world.findPath(a, b, ROAD) != null) continue
+                    val p = world.planRoad(a, b); if (p == null) { fail = true; break }
+                    tiles.addAll(p.first); cost += p.second
+                }
+                if (!fail && tiles.isNotEmpty()) {
+                    show(dlg("Не хватает дорог").setMessage("Проложить недостающие дороги автоматически? Около ${fmt(cost)} \$.")
+                        .setPositiveButton("Проложить") { _, _ ->
+                            val err = world.buildRoadTiles(tiles.toList())
+                            if (err != null) view.msg("❌ $err") else finishRoute(vt, stops)
+                        }.setNegativeButton("Отмена", null))
+                    return@setItems
+                }
+            }
+            finishRoute(vt, stops)
+        }.setNegativeButton("Отмена") { _, _ -> view.routeStops.clear(); view.routeFrom = null })
+    }
+
+    private fun finishRoute(vt: VType, stops: List<Stop>) {
+        val err = world.addRoute(vt, stops)
+        if (err != null) view.msg("❌ $err") else { view.msg("✅ Маршрут из ${stops.size} остановок: ${vt.title}"); view.routeStops.clear(); view.routeFrom = null }
     }
 
     private fun offerAutoRoad(from: Building, to: Building, g: Good, vt: VType) {
@@ -249,6 +303,15 @@ class MainActivity : Activity() {
             }
             else -> {
                 if (b.size > 1) sb.append("Уровень: ${b.level}/$MAX_LEVEL (производство ×${b.level})\n")
+                if (b.type.isFarm) {
+                    sb.append("Поля/пастбища: ${b.fields}/8 (урожай ×${"%.2f".format(0.3 + 0.7 * b.fields / 8.0)})\n")
+                    sb.append(when {
+                        b.type == BType.ORCHARD -> "Сезон: урожай только в сентябре–октябре; излишки без места на складе гниют\n"
+                        b.type.isCrop -> "Сезон: летом и осенью урожай ×1,6, зимой ×0,4\n"
+                        else -> "Животноводство: работает круглый год\n"
+                    })
+                    sb.append("Сейчас: ×${"%.2f".format(w.farmFactor(b))}\n")
+                }
                 if (b.type.kind != Kind.SHOP && w.stationsFor(b).isNotEmpty()) sb.append("🚉 Есть ж/д станция рядом\n")
                 sb.append("Произведено за прошлый месяц: ${b.producedLast}\n")
                 if (b.idleReason.isNotEmpty()) sb.append("Простой: ${b.idleReason}\n")
@@ -257,7 +320,7 @@ class MainActivity : Activity() {
                 b.type.output?.let { sb.append("  выход ${it.icon} ${it.title}: ${b.stock[it.ordinal]}/${b.capFor(it)}\n") }
             }
         }
-        val vs = w.vehicles.filter { it.from === b || it.to === b }
+        val vs = w.vehicles.filter { it.involves(b) }
         sb.append("\nТранспорт (${vs.size}):\n")
         for (v in vs) sb.append("  ${v.describe()}${if (v.stuck) " ⚠ нет пути" else ""}, перевезено ${v.delivered}\n")
         sb.append("\nСодержание: ${fmt(b.type.upkeep * b.level)} \$/мес")
@@ -281,14 +344,14 @@ class MainActivity : Activity() {
     private fun vehicleList(vs: List<Vehicle>) {
         if (vs.isEmpty()) { view.msg("Транспорта нет"); return }
         val items = vs.map { v ->
-            val st = when { v.stuck -> "⚠ нет пути"; v.state == VState.LOAD -> "погрузка"; v.state == VState.UNLOAD -> "разгрузка"; v.state == VState.GO -> "везёт ${v.cargo}"; else -> "возвращается" }
+            val st = when { v.stuck -> "⚠ нет пути"; v.moving -> "в пути к «${v.stops[v.cur].b.type.title}», груз ${v.cargo}"; else -> "на остановке «${v.stops[v.cur].b.type.title}»" }
             "${v.describe()}\n    $st, перевезено ${v.delivered}"
         }.toTypedArray()
         show(dlg("Транспорт").setItems(items) { _, k ->
             val v = vs[k]
             show(dlg(v.describe()).setMessage("Вместимость ${v.type.cap}, скорость ${v.type.speed}, содержание ${v.type.upkeep} \$/мес.\nПеревезено всего: ${v.delivered}")
                 .setPositiveButton("Купить ещё такой (${fmt(v.type.cost)} \$)") { _, _ ->
-                    val err = world.addVehicle(v.type, v.from, v.to, v.good, v.backGood); view.msg(err?.let { "❌ $it" } ?: "✅ Куплен ${v.type.title}")
+                    val err = world.addRoute(v.type, v.stops); view.msg(err?.let { "❌ $it" } ?: "✅ Куплен ${v.type.title}")
                 }
                 .setNegativeButton("Продать (${fmt(v.type.cost * 3 / 10)} \$)") { _, _ -> world.sellVehicle(v); view.msg("Транспорт продан") }
                 .setNeutralButton("Закрыть", null))
@@ -443,6 +506,9 @@ class MainActivity : Activity() {
             5. 🛤 Для поездов поставьте 🚉 станции у рельсов — поезд обслуживает здания в радиусе 2 клеток от станции.
             ↶ Кнопка «Отмена» возвращает деньги за последние постройки, дороги и транспорт (до конца месяца).
             🛣 Если между зданиями нет дороги, при создании маршрута игра предложит проложить её автоматически.
+            🌾 Фермы обрабатывают поля вокруг себя (до 8 клеток, оставьте место). Зерно и хлопок дают больше урожая летом, сад плодоносит только в сентябре–октябре, животные — круглый год. Фермы нельзя ставить у самого города.
+            🏪 Магазины бывают разные: продуктовый, одежда, хозтовары, игрушки, электроника, автосалон. Универмаг продаёт всё, но покупатели любят специализированные магазины. Чем больше видов магазинов, тем быстрее растёт город. Спрос зависит от сезона.
+            ↺ Маршрут с остановками: при выборе транспорта нажмите «＋ Остановки» и указывайте здания по порядку.
             ⇄ Транспорт может везти обратный груз — например, сталь на автозавод, а назад автомобили на склад.
             📣 Реклама в магазине привлекает покупателей, 🔬 исследования открывают товары досрочно, 💼 конкурентов можно выкупить.
             ⚓ Порты у воды и 🛫 аэропорты работают так же (радиус 3): баржи ходят по рекам и озёрам, самолёты летят напрямую.
