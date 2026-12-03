@@ -468,11 +468,12 @@ class GameView(private val act: MainActivity) : View(act) {
         val t = placeType ?: return
         if (tool != Tool.BUILD || ghost < 0) return
         val x = ghost % N; val y = ghost / N
-        val err = world.canPlace(t, x, y) ?: if (world.money < t.cost) "Недостаточно денег" else null
+        val price = world.costAt(t, x, y)
+        val err = world.canPlace(t, x, y) ?: if (world.money < price) "Недостаточно денег" else null
         fill.color = if (err == null) Color.argb(130, 60, 220, 60) else Color.argb(130, 230, 50, 50)
         diamond(x.toFloat(), y.toFloat(), t.size.toFloat(), t.size.toFloat()); c.drawPath(path, fill)
         val cx = isoX(x + t.size / 2f, y + t.size / 2f); val cy = isoY(x + t.size / 2f, y + t.size / 2f) - 30
-        val label = err ?: "${t.icon} ${fmt(t.cost)} \$ — нажмите ещё раз"
+        val label = err ?: "${t.icon} ${fmt(price)} \$" + world.siteNote(t, x, y) + " — нажмите ещё раз"
         text.textSize = 14f; text.textAlign = Paint.Align.CENTER
         val tw = text.measureText(label)
         fill.color = Color.argb(190, 0, 0, 0)
@@ -666,7 +667,7 @@ class GameView(private val act: MainActivity) : View(act) {
                 val err = w.canPlace(t, x, y)
                 when {
                     err != null -> msg("❌ $err")
-                    w.money < t.cost -> msg("❌ Недостаточно денег")
+                    w.money < w.costAt(t, x, y) -> msg("❌ Недостаточно денег")
                     else -> {
                         w.place(t, x, y); msg("✅ Построено: ${t.icon} ${t.title}")
                         tool = Tool.INFO; placeType = null; ghost = -1

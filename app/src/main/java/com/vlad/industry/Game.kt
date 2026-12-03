@@ -278,6 +278,32 @@ class World {
     val rnd = Random(System.nanoTime())
     val terrain = IntArray(N * N)
     val deposit = IntArray(N * N)
+    /** Soil fertility / deposit richness in percent (50..160). */
+    val rich = IntArray(N * N) { 100 }
+
+    /** Distance (Chebyshev) from the tile to the nearest city centre. */
+    fun cityDist(x: Int, y: Int): Int = cities.minOfOrNull { max(abs(it.cx - x), abs(it.cy - y)) } ?: 99
+    /** Radius around a city centre where industry is forbidden (grows with the city). */
+    fun zoneR(c: City) = (5 + c.pop / 6000).coerceAtMost(10)
+    /** Land price multiplier: expensive near cities, cheap far away. */
+    fun landMult(x: Int, y: Int): Double {
+        val d = cityDist(x, y)
+        return when { d <= 9 -> 1.6; d <= 13 -> 1.25; d <= 19 -> 1.0; else -> 0.75 }
+    }
+    fun costAt(t: BType, x: Int, y: Int): Long = if (t.kind == Kind.SHOP) t.cost.toLong() else (t.cost * landMult(x, y)).toLong()
+    fun upkeepOf(b: Building): Long = (b.type.upkeep * b.level * (if (b.type.kind == Kind.SHOP) 1.0 else landMult(b.x, b.y))).toLong()
+    fun siteNote(t: BType, x: Int, y: Int): String {
+        val sb = StringBuilder()
+        if (t.kind != Kind.SHOP) { val m = landMult(x, y); sb.append(when { m > 1.4 -> " · земля дорогая"; m > 1.1 -> " · земля дороже"; m < 0.9 -> " · земля дешёвая"; else -> "" }) }
+        if (t.kind == Kind.RAW) {
+            val ts = Building(0, t, x, y, 0).tiles().filter { inMap(it.first, it.second) }
+            if (ts.isNotEmpty()) { val r = ts.sumOf { rich[idx(it.first, it.second)] } / ts.size
+                sb.append(if (t.isFarm) " · плодородие $r%" else " · запасы $r%") }
+        }
+        return sb.toString()
+    }
+    /** Average fertility/richness under a building, as a multiplier. */
+    fun richOf(b: Building): Double { val ts = b.tiles(); return ts.sumOf { rich[idx(it.first, it.second)] } / (100.0 * ts.size) }
     val net = IntArray(N * N)
     val bld = IntArray(N * N) { -1 }
     val house = IntArray(N * N) { -1 }
@@ -496,10 +522,14 @@ class World {
             val x = rnd.nextInt(N); val y = rnd.nextInt(N)
             blob(x, y, 1) { if (terrain[it] == T_GRASS && rnd.nextInt(3) > 0) deposit[it] = d }
         }
+        repeat((30 * sc).toInt()) {
+            val v = (if (rnd.nextBoolean()) 1 else -1) * (15 + rnd.nextInt(30))
+            blob(rnd.nextInt(N), rnd.nextInt(N), 3 + rnd.nextInt(5)) { rich[it] = (rich[it] + v).coerceIn(50, 160) }
+        }
         val names = mutableListOf("Новоград", "Заречье", "Сталинск", "Береговой", "Каменск", "Светлогорск", "Озёрск", "Дубров").shuffled(rnd)
         var tries = 0
         val names2 = names + listOf("Гранитный", "Солнечный", "Ветрогорск", "Приречье")
-        var minDist = (N / 4.3).toInt()
+        var minDist = (N / 3.2).toInt()
         while (cities.size < numCities && tries < 6000) {
             tries++
             if (tries % 1500 == 0) minDist--
@@ -620,7 +650,11 @@ class World {
             Need.GRASS -> {}
         }
         if (t.isFarm) {
-            for (c in cities) if (max(abs(c.cx - x), abs(c.cy - y)) <= 4) return "Слишком близко к городу: запах фермы мешает жителям"
+            for (c in cities) if (max(abs(c.cx - x), abs(c.cy - y)) <= zoneR(c)) return "Слишком близко к городу: запах фермы мешает жителям"
+        }
+        if (t.kind == Kind.FACTORY || (t.kind == Kind.RAW && !t.isFarm)) for (c in cities) {
+            val d = max(abs(c.cx - x), abs(c.cy - y)) - (t.size - 1)
+            if (d <= zoneR(c) + 1) return "Слишком близко к г. ${c.name}: промзона от ${zoneR(c) + 2} клеток"
         }
         for ((tx, ty) in probe.tiles()) if (field[idx(tx, ty)] != -1) return "Здесь поля фермы"
         if (t.kind != Kind.SHOP && t.kind != Kind.RAW && cityNear(x, y) >= 0) {
@@ -638,14 +672,14 @@ class World {
         if (t.isHub) netVersion++
         claimFields(b)
         if (owner == 0) {
-            spend(t.cost.toLong(), F_BUILD)
+            val paid = costAt(t, x, y); spend(paid, F_BUILD)
             pushUndo("${t.title}") {
                 if (b in buildings) {
                     for (v in vehicles.filter { it.involves(b) }) { vehicles.remove(v); earn(v.type.cost.toLong(), F_TRANSPORT) }
                     releaseFields(b)
                     buildings.remove(b); bById.remove(b.id)
                     for ((tx, ty) in b.tiles()) bld[idx(tx, ty)] = -1
-                    earn(t.cost.toLong(), F_BUILD); netVersion++
+                    earn(paid, F_BUILD); netVersion++
                 }
             }
         }
@@ -658,7 +692,7 @@ class World {
         buildings.remove(b); bById.remove(b.id)
         for ((tx, ty) in b.tiles()) bld[idx(tx, ty)] = -1
         releaseFields(b)
-        if (b.owner == 0) earn(b.type.cost / 4L, F_BUILD)
+        if (b.owner == 0) earn(costAt(b.type, b.x, b.y) / 4, F_BUILD)
         if (b.type.isHub) netVersion++
     }
 
@@ -891,11 +925,11 @@ class World {
         val lv = b.level
         val st = b.stock
         val cap = b.capFor(out)
-        val qty = if (t.isFarm) {
-            b.farmAcc += t.outQty * lv * farmFactor(b)
+        val qty = if (t.kind == Kind.RAW) {
+            b.farmAcc += t.outQty * lv * farmFactor(b) * richOf(b)
             val q = b.farmAcc.toInt(); b.farmAcc -= q; q
         } else t.outQty * lv
-        if (t.isFarm && qty == 0) { b.idleReason = if (farmFactor(b) == 0.0) "не сезон" else ""; return }
+        if (t.kind == Kind.RAW && qty == 0) { b.idleReason = if (farmFactor(b) == 0.0) "не сезон" else ""; return }
         if (st[out.ordinal] + qty > cap) {
             b.idleReason = "склад продукции полон"
             if (t == BType.ORCHARD) st[out.ordinal] = cap // the rest of the harvest rots
@@ -957,7 +991,7 @@ class World {
     }
 
     private fun monthEnd() {
-        for (b in buildings) if (b.owner == 0) spend(b.type.upkeep.toLong() * b.level, F_UPKEEP)
+        for (b in buildings) if (b.owner == 0) spend(upkeepOf(b), F_UPKEEP)
         for (v in vehicles) pay(v.owner, v.type.upkeep.toLong(), F_TRANSPORT)
         for (b in buildings) if (b.owner == 0 && b.ad > 0) spend(400L * b.ad, F_UPKEEP)
         undo.clear()
@@ -1015,7 +1049,9 @@ class World {
     private fun aiBuild(k: Int, co: Company, t: BType, near: City): Boolean {
         if (co.money < t.cost + 15_000) return false
         val site = findSite(t, near.cx, near.cy, if (t.kind == Kind.SHOP) 6 else N) ?: return false
-        place(t, site.first, site.second, k + 1); co.money -= t.cost
+        val cost = costAt(t, site.first, site.second)
+        if (co.money < cost + 15_000) return false
+        place(t, site.first, site.second, k + 1); co.money -= cost
         return true
     }
 
@@ -1063,7 +1099,7 @@ class World {
             if (co.acquired) continue
             if (day / 30 < aiGraceMonths) continue
             val own = buildings.filter { it.owner == k + 1 }
-            val upkeep = own.sumOf { it.type.upkeep.toLong() }
+            val upkeep = own.sumOf { upkeepOf(it) }
             co.money -= upkeep
             co.profitLast = co.profitMonth - upkeep; co.profitMonth = 0
             if (co.money < 0 && own.size > 2 && rnd.nextDouble() < 0.3) {

@@ -12,7 +12,7 @@ object Save {
     fun toJson(w: World): String {
         val o = JSONObject()
         o.put("v", 3); o.put("n", N); o.put("sy", w.startYear); o.put("sc", w.scenario); o.put("tut", w.tutStep); o.put("dif", w.difficulty)
-        o.put("terrain", ints(w.terrain)); o.put("deposit", ints(w.deposit))
+        o.put("terrain", ints(w.terrain)); o.put("deposit", ints(w.deposit)); o.put("rich", ints(w.rich))
         o.put("net", ints(w.net)); o.put("house", ints(w.house))
         o.put("money", w.money); o.put("loan", w.loan); o.put("day", w.day)
         o.put("nextId", w.nextId); o.put("won", w.won); o.put("redFlags", w.redFlags)
@@ -69,7 +69,7 @@ object Save {
         o.optJSONArray("res")?.let { a -> for (i in 0 until a.length()) w.researched.add(a.getString(i)) }
         for ((k, l) in listOf("hm" to w.histMoney, "hv" to w.histValue, "hp" to w.histProfit, "hs" to w.histSales))
             o.optJSONArray(k)?.let { a -> for (i in 0 until a.length()) l.add(a.getLong(i)) }
-        parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit)
+        parseInts(o.getString("terrain"), w.terrain); parseInts(o.getString("deposit"), w.deposit); if (o.has("rich")) parseInts(o.getString("rich"), w.rich)
         parseInts(o.getString("net"), w.net); parseInts(o.getString("house"), w.house)
         w.money = o.getLong("money"); w.loan = o.getLong("loan"); w.day = o.getInt("day")
         w.nextId = o.getInt("nextId"); w.won = o.optBoolean("won"); w.redFlags = o.optInt("redFlags")
