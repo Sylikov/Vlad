@@ -131,9 +131,11 @@ class MainActivity : Activity() {
         try { saveFile.writeText(Save.toJson(world)) } catch (_: Exception) {}
     }
 
+    private var openDialogs = 0
+
     private fun show(b: AlertDialog.Builder) {
-        world.paused = true
-        b.setOnDismissListener { world.paused = false; hideBars() }
+        openDialogs++; world.paused = true
+        b.setOnDismissListener { if (--openDialogs <= 0) { openDialogs = 0; world.paused = false }; hideBars() }
         b.show()
     }
 
@@ -141,35 +143,33 @@ class MainActivity : Activity() {
 
     // --------------------------------------------------------------- menus
     fun buildMenu() {
-        val y = world.year()
         val types = BType.entries.filter { world.typeAvail(it) }
-        val groups = listOf(Kind.RAW to "Добыча сырья", Kind.FACTORY to "Заводы", Kind.SHOP to "Торговля")
-        val labels = arrayOf("🌾 Фермы и сады", "⛏ Добыча сырья (лес, шахты, нефть)", "🏭 Перерабатывающие заводы", "🛍 Заводы потребительских товаров", "🏪 Магазины", "🚉 Логистика: склады, станции, порты, аэропорты")
-        show(dlg("Строительство").setItems(labels) { _, which ->
-            val list = when (which) {
-                0 -> types.filter { it.isFarm }
-                1 -> types.filter { it.kind == Kind.RAW && !it.isFarm }
-                2 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false }
-                3 -> types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true }
-                4 -> types.filter { it.kind == Kind.SHOP }.sortedBy { if (it == BType.SHOP) 1 else 0 }
-                else -> types.filter { it.kind == Kind.WAREHOUSE || it.isHub }
-            }
-            pickBuilding(list)
-        })
-        groups.size
+        val groups = listOf(
+            Triple("B_COW", "🌾", "Фермы и сады") to types.filter { it.isFarm },
+            Triple("B_MINE", "⛏", "Добыча сырья") to types.filter { it.kind == Kind.RAW && !it.isFarm },
+            Triple("STEEL", "🏭", "Перерабатывающие заводы") to types.filter { it.kind == Kind.FACTORY && it.output?.consumer == false },
+            Triple("BREAD", "🛍", "Заводы потребительских товаров") to types.filter { it.kind == Kind.FACTORY && it.output?.consumer == true },
+            Triple("B_SHOP", "🏪", "Магазины") to types.filter { it.kind == Kind.SHOP }.sortedBy { if (it == BType.SHOP) 1 else 0 },
+            Triple("B_WAREHOUSE", "🚉", "Логистика") to types.filter { it.kind == Kind.WAREHOUSE || it.isHub })
+        val p = Panel(this, "Строительство", null, "🏗", "Выберите группу зданий")
+        p.section()
+        for ((g, list) in groups) p.row(g.first, g.second, g.third, "${list.size}", list.joinToString(" ") { it.icon }, Ui.DIM) { pickBuilding(g.third, list) }
+        p.show()
     }
 
-    private fun pickBuilding(list: List<BType>) {
-        val items = list.map { t ->
+    private fun pickBuilding(group: String, list: List<BType>) {
+        val p = Panel(this, group, null, "🏗", "Цена зависит от места: у города дороже, вдали дешевле")
+        p.section()
+        for (t in list) {
             val where = when (t.need) {
-                Need.FOREST_ADJ -> " [у леса]"; Need.ORE -> " [на руде]"; Need.COAL -> " [на угле]"
-                Need.SAND -> " [на песке]"; Need.OIL -> " [на нефти]"; Need.NEAR_CITY -> " [в городе]"; Need.RAIL_ADJ -> " [у рельсов]"; else -> ""
+                Need.FOREST_ADJ -> " · у леса"; Need.ORE -> " · на руде"; Need.COAL -> " · на угле"
+                Need.SAND -> " · на песке"; Need.OIL -> " · на нефти"; Need.NEAR_CITY -> " · в городе, у улицы"; Need.RAIL_ADJ -> " · у рельсов"; else -> ""
             }
-            "${t.icon} ${t.title} ${t.size}×${t.size} — ${fmt(t.cost)} \$$where\n    ${t.recipe()}\n    содержание ${fmt(t.upkeep)} \$/мес"
-        }.toTypedArray()
-        show(dlg("Выберите здание").setItems(items) { _, w ->
-            view.placeType = list[w]; view.tool = Tool.BUILD; view.routeFrom = null
-        })
+            p.row(Sprites.keyOf(t), t.icon, "${t.title}  ${t.size}×${t.size}", "${fmt(t.cost)} \$", "${t.recipe()}$where · ${fmt(t.upkeep)} \$/мес", Ui.ACCENT) {
+                view.placeType = t; view.tool = Tool.BUILD; view.routeFrom = null
+            }
+        }
+        p.show()
     }
 
     fun pickGood(from: Building, to: Building) {
@@ -182,18 +182,17 @@ class MainActivity : Activity() {
 
     fun vehicleDialog(from: Building, to: Building, g: Good) {
         val list = VType.entries.filter { world.vAvail(it) }
-        val items = list.map { v ->
-            "${v.icon} ${v.title} — ${fmt(v.cost)} \$\n    ${v.netName}, груз ${v.cap}, скорость ${v.speed}, ${v.upkeep} \$/мес"
-        }.toTypedArray()
-        show(dlg("Транспорт: ${g.icon} ${g.title}\n${from.type.title} → ${to.type.title}").setItems(items) { _, w ->
-            val vt = list[w]
-            if (vt.net == ROAD && world.findPath(from, to, ROAD) == null) { offerAutoRoad(from, to, g, vt); return@setItems }
-            askBack(from, to, g, vt)
-        }.setNegativeButton("Отмена") { _, _ -> view.routeFrom = null }
-            .setNeutralButton("＋ Остановки") { _, _ ->
-                view.routeStops.clear(); view.routeStops.add(from); view.routeStops.add(to)
-                view.msg("Маршрут с остановками: нажимайте следующие здания; чтобы завершить — нажмите первую остановку")
-            })
+        val p = Panel(this, "Транспорт", g.name, g.icon, "${g.title}: ${from.type.title} → ${to.type.title}")
+        p.onClose = { if (view.routeStops.isEmpty() && view.tool == Tool.ROUTE) view.routeFrom = null }
+        p.section()
+        for (vt in list) p.row(Sprites.keyOf(vt), vt.icon, vt.title, "${fmt(vt.cost)} \$", "${vt.netName} · груз ${vt.cap} · скорость ${vt.speed} · ${vt.upkeep} \$/мес", Ui.ACCENT) {
+            if (vt.net == ROAD && world.findPath(from, to, ROAD) == null) offerAutoRoad(from, to, g, vt) else askBack(from, to, g, vt)
+        }
+        p.button("＋ Остановки") {
+            view.routeStops.clear(); view.routeStops.add(from); view.routeStops.add(to)
+            view.msg("Маршрут с остановками: нажимайте следующие здания; чтобы завершить — нажмите первую остановку")
+        }
+        p.show()
     }
 
     /** Configure what to load at each stop of a multi-stop route, then choose the vehicle. */
@@ -269,82 +268,96 @@ class MainActivity : Activity() {
         if (err != null) view.msg("❌ $err") else { view.msg("✅ Маршрут создан: ${vt.title}" + (back?.let { ", обратно ${it.title}" } ?: "")); view.routeFrom = null }
     }
 
+    fun panelShown(d: android.app.Dialog, onClose: () -> Unit) {
+        openDialogs++; world.paused = true
+        d.setOnDismissListener { if (--openDialogs <= 0) { openDialogs = 0; world.paused = false }; hideBars(); onClose() }
+    }
+
     fun buildingDialog(b: Building) {
         val w = world
-        val sb = StringBuilder()
+        val t = b.type
+        val key = Sprites.keyOf(t)
         if (b.owner > 0) {
             val co = w.companies[b.owner - 1]
-            sb.append("Принадлежит конкуренту: ${co.name}\n\nТоргует: ${co.goods.joinToString { it.icon + " " + it.title }}")
-            show(dlg("${b.type.icon} ${b.type.title}").setMessage(sb).setPositiveButton("OK", null)); return
+            Panel(this, t.title, key, t.icon, "Конкурент: ${co.name}").section("Торгует")
+                .also { p -> co.goods.forEach { g -> p.row(g.name, g.icon, g.title) } }
+                .button("Выкупить компанию…") { ratingDialog() }.show()
+            return
         }
-        sb.append(b.type.recipe()).append("\n\n")
-        when (b.type.kind) {
+        val state = when {
+            b.idleReason.isEmpty() -> "работает"
+            else -> "простой: ${b.idleReason}"
+        }
+        val sub = if (b.size > 1) "Уровень ${b.level}/$MAX_LEVEL · $state" else state
+        val p = Panel(this, t.title, key, t.icon, sub)
+        when (t.kind) {
             Kind.SHOP -> {
-                val city = if (b.city >= 0) w.cities[b.city] else null
-                val homes = w.catchment(b)
-                sb.append("Город: ${city?.name ?: "—"} · охват $homes домов (радиус $SHOP_R)\nВыручка: ${fmt(b.revLast)} \$ за прошлый месяц, ${fmt(b.revMonth)} \$ в этом\n")
-                sb.append("\nТовар · цена · склад · продано/спрос в месяц\n")
+                val city = w.cities.getOrNull(b.city)
+                p.section("Магазин").row(null, "🏙", city?.name ?: "—", "${w.catchment(b)} домов", "зона охвата — радиус $SHOP_R клеток")
+                    .row(null, "💰", "Выручка", "${fmt(b.revLast)} \$", "в этом месяце ${fmt(b.revMonth)} \$", Ui.GOOD)
+                p.section("Товары · цена (−/+) · продано/спрос в месяц")
                 var any = false
-                for (g in b.type.sells) if (g.consumer && w.goodAvail(g)) {
+                for (g in t.sells) if (g.consumer && w.goodAvail(g)) {
                     val o = g.ordinal
                     val dem = w.zoneDemand(b, g).toInt()
                     if (b.stock[o] == 0 && b.soldL[o] == 0 && dem < 1) continue
                     any = true
-                    val price = ((city?.price(g) ?: g.base) * b.pm[o]).toInt()
-                    sb.append("${g.icon} ${g.title} · $price \$ (${pct(b.pm[o])}) · ${b.stock[o]} шт · ${b.soldL[o]}/$dem")
-                    if (b.emptyL[o] > 3) sb.append(" · ⚠ нет в наличии ${b.emptyL[o]} дн.")
-                    sb.append("\n")
+                    val base = city?.price(g) ?: g.base
+                    val rival = w.buildings.filter { it !== b && it.city == b.city && g in it.type.sells && it.stock[o] > 0 }.minOfOrNull { it.pm[o] }
+                    p.stepper(g.name, g.icon, g.title, {
+                        "склад ${b.stock[o]} · продано ${b.soldL[o]}/$dem" + (if (b.emptyL[o] > 3) " · ⚠ не было ${b.emptyL[o]} дн." else "") +
+                            (rival?.let { " · конкурент ${(base * it).toInt()} \$" } ?: "")
+                    }, { "${(base * b.pm[o]).toInt()} \$ ${pct(b.pm[o])}" },
+                        { b.pm[o] = (Math.round(b.pm[o] * 20) - 1).coerceAtLeast(10) / 20.0 },
+                        { b.pm[o] = (Math.round(b.pm[o] * 20) + 1).coerceAtMost(40) / 20.0 })
                 }
-                if (!any) sb.append("  нет спроса или товаров — привезите товары маршрутом с завода\n")
-                sb.append("\nСпрос — сколько купят жители зоны охвата по рыночной цене. Чтобы его закрыть, везите примерно столько же в месяц. Ниже цена — больше покупателей и они уходят от конкурентов.\n")
+                if (!any) p.text("Нет товаров и спроса. Привезите товар маршрутом с завода.")
+                p.text("Спрос — сколько купят жители зоны по рыночной цене; везите примерно столько же в месяц. Покупатели идут туда, где дешевле.")
+                val ads = arrayOf("нет", "листовки", "газеты", "радио и плакаты")
+                p.section("Реклама").stepper(null, "📣", "Реклама", { if (b.ad == 0) "покупатели чаще выбирают рекламируемый магазин" else "${400 * b.ad} \$/мес" },
+                    { ads[b.ad] }, { if (b.ad > 0) b.ad-- }, { if (b.ad < 3) b.ad++ })
             }
             Kind.WAREHOUSE -> {
-                sb.append("Склад:\n")
+                p.section("Склад")
                 var any = false
-                for (g in Good.entries) if (b.stock[g.ordinal] > 0) { any = true; sb.append("  ${g.icon} ${g.title}: ${b.stock[g.ordinal]}/$WH_CAP\n") }
-                if (!any) sb.append("  пусто\n")
+                for (g in Good.entries) if (b.stock[g.ordinal] > 0) { any = true; p.row(g.name, g.icon, g.title, "${b.stock[g.ordinal]} / $WH_CAP") }
+                if (!any) p.text("Пусто")
             }
             Kind.STATION, Kind.PORT, Kind.AIRPORT -> {
-                val served = w.buildings.filter { it.owner == 0 && it !== b && it.dist(b.x, b.y) <= b.type.hubRadius }
-                sb.append("Обслуживает здания:\n")
-                for (s in served) sb.append("  ${s.type.icon} ${s.type.title}\n")
-                if (served.isEmpty()) sb.append("  нет зданий рядом\n")
+                val served = w.buildings.filter { it.owner == 0 && it !== b && it.dist(b.x, b.y) <= t.hubRadius }
+                p.section("Обслуживает здания (радиус ${t.hubRadius})")
+                for (s2 in served) p.row(Sprites.keyOf(s2.type), s2.type.icon, s2.type.title)
+                if (served.isEmpty()) p.text("Рядом нет ваших зданий")
             }
             else -> {
-                if (b.size > 1) sb.append("Уровень: ${b.level}/$MAX_LEVEL (производство ×${b.level})\n")
-                if (b.type.isFarm) {
-                    sb.append("Поля/пастбища: ${b.fields}/8 (урожай ×${"%.2f".format(0.3 + 0.7 * b.fields / 8.0)})\n")
-                    sb.append(when {
-                        b.type == BType.ORCHARD -> "Сезон: урожай только в сентябре–октябре; излишки без места на складе гниют\n"
-                        b.type.isCrop -> "Сезон: летом и осенью урожай ×1,6, зимой ×0,4\n"
-                        else -> "Животноводство: работает круглый год\n"
+                p.section("Производство")
+                t.output?.let { p.row(it.name, it.icon, it.title, "${b.producedLast}/мес", t.recipe()) }
+                if (t.isFarm) {
+                    p.row(null, "🌱", "Поля / пастбища", "${b.fields}/8", "урожай ×${"%.2f".format(0.3 + 0.7 * b.fields / 8.0)}")
+                    p.row(null, "📅", "Сезон", "×${"%.2f".format(w.farmFactor(b))}", when {
+                        t == BType.ORCHARD -> "урожай в сентябре–октябре, излишки гниют"
+                        t.isCrop -> "лето/осень ×1,6, зима ×0,4"
+                        else -> "круглый год"
                     })
-                    sb.append("Сейчас: ×${"%.2f".format(w.farmFactor(b))}\n")
                 }
-                if (b.type.kind != Kind.SHOP && w.stationsFor(b).isNotEmpty()) sb.append("🚉 Есть ж/д станция рядом\n")
-                sb.append("Произведено за прошлый месяц: ${b.producedLast}\n")
-                if (b.idleReason.isNotEmpty()) sb.append("Простой: ${b.idleReason}\n")
-                sb.append("\nСклад:\n")
-                for (inp in b.type.inputs) sb.append("  вход ${inp.g.icon} ${inp.g.title}: ${b.stock[inp.g.ordinal]}/${b.capFor(inp.g)}\n")
-                b.type.output?.let { sb.append("  выход ${it.icon} ${it.title}: ${b.stock[it.ordinal]}/${b.capFor(it)}\n") }
+                if (t.kind == Kind.RAW) p.row(null, "⛰", if (t.isFarm) "Плодородие" else "Богатство месторождения", "${(w.richOf(b) * 100).toInt()}%")
+                if (w.stationsFor(b).isNotEmpty()) p.row(null, "🚉", "Рядом ж/д станция")
+                p.section("Склад")
+                for (inp in t.inputs) p.bar("${inp.g.icon} ${inp.g.title} (вход)", b.stock[inp.g.ordinal], b.capFor(inp.g), if (b.lacking == inp.g) Ui.BAD else Ui.ACCENT)
+                t.output?.let { p.bar("${it.icon} ${it.title} (выход)", b.stock[it.ordinal], b.capFor(it), Ui.GOOD) }
             }
         }
         val vs = w.vehicles.filter { it.involves(b) }
-        sb.append("\nТранспорт (${vs.size}):\n")
-        for (v in vs) sb.append("  ${v.describe()}${if (v.stuck) " ⚠ нет пути" else ""}, перевезено ${v.delivered}\n")
-        sb.append("\nСодержание: ${fmt(w.upkeepOf(b))} \$/мес")
-        val d = dlg("${b.type.icon} ${b.type.title}").setMessage(sb)
-        if (b.size > 1 && b.level < MAX_LEVEL) d.setPositiveButton("Улучшить ★ (${fmt(b.type.upgradeCost(b.level))} \$)") { _, _ ->
-            val err = w.upgrade(b); view.msg(err?.let { "❌ $it" } ?: "⬆ ${b.type.title}: уровень ${b.level}")
-        } else d.setPositiveButton("OK", null)
-        if (b.type.kind == Kind.SHOP) {
-            sb.append("\nРеклама: ${if (b.ad == 0) "нет" else "уровень ${b.ad} (${400 * b.ad} \$/мес)"}")
-            d.setMessage(sb)
-            d.setPositiveButton("💲 Цены") { _, _ -> shopPrices(b) }
+        p.section("Транспорт · ${vs.size}")
+        for (v in vs.take(6)) p.row(Sprites.keyOf(v.type), v.type.icon, v.describe(), if (v.stuck) "⚠" else "", "перевезено ${v.delivered}", Ui.BAD)
+        if (vs.isEmpty()) p.text("Нет маршрутов. Инструмент «Маршрут» → нажмите это здание.")
+        p.row(null, "🧾", "Содержание", "${fmt(w.upkeepOf(b))} \$/мес")
+        p.button("Снести", danger = true) { demolishDialog(b) }
+        if (vs.size > 6) p.button("Весь транспорт") { vehicleList(vs) }
+        if (b.size > 1 && b.level < MAX_LEVEL) p.button("★ Улучшить · ${fmt(t.upgradeCost(b.level))} \$", primary = true) {
+            val err = w.upgrade(b); view.msg(err?.let { "❌ $it" } ?: "⬆ ${t.title}: уровень ${b.level}")
         }
-        d.setNegativeButton("Снести") { _, _ -> demolishDialog(b) }
-        if (vs.isNotEmpty()) d.setNeutralButton("Транспорт") { _, _ -> vehicleList(vs) }
-        show(d)
+        p.show()
     }
 
     private fun pct(m: Double) = (Math.round((m - 1) * 100)).toInt().let { if (it > 0) "+$it%" else if (it < 0) "$it%" else "рынок" }
@@ -396,47 +409,55 @@ class MainActivity : Activity() {
     }
 
     fun cityDialog(c: City) {
-        val ci = world.cities.indexOf(c); world.refreshHomes(ci)
+        val w = world
+        val ci = w.cities.indexOf(c); w.refreshHomes(ci)
         val richN = c.rich.count { it }
-        val sb = StringBuilder("Население: ${fmt(c.pop)}\n🏛 Центр (зажиточные): $richN домов — больше спрос на 💎 дорогие товары\n🏘 Окраины (рабочие): ${c.homes.size - richN} домов — больше спрос на 🔧 повседневные\nПокупатели ходят в магазины в радиусе $SHOP_R клеток от дома.\n\nТовар — цена — спрос/мес — продано всего / вами за прошлый месяц\n\n")
-        for (g in Good.entries) if (g.consumer && world.goodAvail(g)) {
+        val shops = w.buildings.filter { it.type.kind == Kind.SHOP && it.city == ci }
+        val p = Panel(this, c.name, null, "🏙", "Население ${fmt(c.pop)} · магазины: ваши ${shops.count { it.owner == 0 }}, конкурентов ${shops.count { it.owner > 0 }}")
+        p.section("Районы")
+            .row(null, "🏛", "Центр — зажиточные", "$richN домов", "больше покупают 💎 дорогие товары")
+            .row(null, "🏘", "Окраины — рабочие", "${c.homes.size - richN} домов", "больше покупают 🔧 повседневные товары")
+            .text("Жители ходят в магазины в радиусе $SHOP_R клеток от дома. Город растёт быстрее, когда в нём продаётся больше разных товаров.")
+        p.section("Рынок · цена · спрос в месяц · продано (вами)")
+        for (g in Good.entries) if (g.consumer && w.goodAvail(g)) {
             val m = c.priceMult[g.ordinal]
-            val trend = if (m > 1.15) "↑" else if (m < 0.85) "↓" else ""
-            val tag = if (g in LUXURY) "💎" else if (g in BASIC) "🔧" else ""
-            sb.append("${g.icon}$tag ${g.title}: ${c.price(g)} \$$trend — ${c.monthlyDemand(g).toInt()} — ${c.soldLast[g.ordinal]} / ${c.playerSoldLast[g.ordinal]}\n")
+            val trend = if (m > 1.15) " ↑" else if (m < 0.85) " ↓" else ""
+            val tag = if (g in LUXURY) " 💎" else if (g in BASIC) " 🔧" else ""
+            p.row(g.name, g.icon, g.title + tag, "${c.price(g)} \$$trend",
+                "спрос ${c.monthlyDemand(g).toInt()} · продано ${c.soldLast[g.ordinal]} (вами ${c.playerSoldLast[g.ordinal]})",
+                if (m > 1.15) Ui.GOOD else if (m < 0.85) Ui.BAD else Ui.TEXT)
         }
-        val shops = world.buildings.filter { it.type.kind == Kind.SHOP && it.city == world.cities.indexOf(c) }
-        sb.append("\nМагазины: ваши ${shops.count { it.owner == 0 }}, конкурентов ${shops.count { it.owner > 0 }}")
-        sb.append("\n\nГород растёт быстрее, если в нём продаётся больше разных товаров.")
-        show(dlg("🏙 ${c.name}").setMessage(sb).setPositiveButton("OK", null))
+        p.show()
     }
 
     fun companyMenu() {
-        val items = arrayOf("📊 Финансовый отчёт", "📈 Графики и статистика", "🏦 Взять кредит 50 000 \$", "💸 Погасить кредит 50 000 \$", "🏆 Рейтинг компаний",
-            "🚚 Весь транспорт", "🏠 Главное меню", "💡 Технологии и изобретения", "❓ Справка", "💾 Сохранить", "🆕 Новая игра")
-        show(dlg("Компания").setItems(items) { _, k ->
-            when (k) {
-                0 -> financeDialog()
-                1 -> statsDialog()
-                2 -> {
-                    if (world.loan + 50_000 > world.maxLoan) view.msg("❌ Банк отказал: лимит ${fmt(world.maxLoan)} \$")
-                    else { world.loan += 50_000; world.money += 50_000; view.msg("🏦 Получен кредит 50 000 \$ (${world.loanRate}% годовых)") }
-                }
-                3 -> {
-                    val v = minOf(50_000L, world.loan)
-                    if (v <= 0) view.msg("Кредита нет") else if (world.money < v) view.msg("❌ Недостаточно денег")
-                    else { world.loan -= v; world.money -= v; view.msg("Погашено ${fmt(v)} \$") }
-                }
-                4 -> ratingDialog()
-                5 -> vehicleList(world.vehicles.toList())
-                6 -> showMenu(true)
-                7 -> techDialog()
-                8 -> helpDialog()
-                9 -> { save(); view.msg("💾 Сохранено") }
-                10 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
+        val w = world
+        val p = Panel(this, "Компания", null, "🏢", "Деньги ${fmt(w.money)} \$ · кредит ${fmt(w.loan)} \$ · стоимость ${fmt(w.companyValue())} \$")
+        p.section("Отчёты")
+            .row(null, "📊", "Финансовый отчёт", onClick = { financeDialog() })
+            .row(null, "📈", "Графики и статистика", onClick = { statsDialog() })
+            .row(null, "🏆", "Рейтинг компаний", onClick = { ratingDialog() })
+            .row(null, "🚚", "Весь транспорт", "${w.vehicles.count { it.owner == 0 }}", onClick = { vehicleList(w.vehicles.filter { it.owner == 0 }) })
+            .row(null, "💡", "Технологии и изобретения", onClick = { techDialog() })
+        p.section("Банк · ${w.loanRate}% годовых, лимит ${fmt(w.maxLoan)} \$")
+            .row(null, "🏦", "Взять кредит 50 000 \$", onClick = {
+                if (w.loan + 50_000 > w.maxLoan) view.msg("❌ Банк отказал: лимит ${fmt(w.maxLoan)} \$")
+                else { w.loan += 50_000; w.money += 50_000; view.msg("🏦 Получен кредит 50 000 \$") }
+            })
+            .row(null, "💸", "Погасить 50 000 \$", onClick = {
+                val v = minOf(50_000L, w.loan)
+                if (v <= 0) view.msg("Кредита нет") else if (w.money < v) view.msg("❌ Недостаточно денег")
+                else { w.loan -= v; w.money -= v; view.msg("Погашено ${fmt(v)} \$") }
+            })
+        p.section("Игра")
+            .row(null, "💾", "Сохранить", onClick = { save(); view.msg("💾 Сохранено") })
+            .row(null, "❓", "Справка", onClick = { helpDialog() })
+            .row(null, "🏠", "Главное меню", onClick = { showMenu(true) })
+            .row(null, "🆕", "Новая игра", onClick = {
+                show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
                     .setPositiveButton("Да") { _, _ -> newGameDialog() }.setNegativeButton("Нет", null))
-            }
-        })
+            })
+        p.show()
     }
 
 

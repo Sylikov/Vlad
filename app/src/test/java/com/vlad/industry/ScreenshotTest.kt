@@ -57,5 +57,21 @@ class ScreenshotTest {
         shot(v, "03_year")
         repeat(360 * 40) { w.update(0.1) }
         shot(v, "04_5years")
+        fun dshot(name: String) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val d = org.robolectric.shadows.ShadowDialog.getLatestDialog() ?: return
+            val dv = d.window!!.decorView
+            val wpx = 2340; val hpx = 1080
+            dv.measure(View.MeasureSpec.makeMeasureSpec((wpx * 0.62f).toInt(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(hpx, View.MeasureSpec.AT_MOST))
+            dv.layout(0, 0, dv.measuredWidth, dv.measuredHeight)
+            val bm = Bitmap.createBitmap(dv.measuredWidth, dv.measuredHeight, Bitmap.Config.ARGB_8888)
+            val cv = Canvas(bm); cv.drawColor(android.graphics.Color.rgb(60, 60, 60)); dv.draw(cv)
+            File(out, "$name.png").outputStream().use { bm.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            d.dismiss()
+        }
+        shop?.let { act.buildingDialog(it); dshot("05_shop") }
+        mill?.let { act.buildingDialog(it); dshot("06_mill") }
+        act.cityDialog(c); dshot("07_city")
+        act.buildMenu(); dshot("08_build")
     }
 }
