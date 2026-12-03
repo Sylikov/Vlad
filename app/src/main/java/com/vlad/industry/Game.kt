@@ -207,6 +207,8 @@ class City(val name: String, val cx: Int, val cy: Int, var pop: Int) {
 
 class Building(val id: Int, val type: BType, val x: Int, val y: Int, var owner: Int) {
     var ad = 0
+    /** Shop price multiplier per good (1.0 = city market price). */
+    val pm = DoubleArray(Good.entries.size) { 1.0 }
     var fields = 0
     var farmAcc = 0.0
     var lacking: Good? = null
@@ -954,23 +956,26 @@ class World {
             for (g in Good.entries) {
                 if (!g.consumer || !goodAvail(g)) continue
                 val o = g.ordinal
-                val daily = c.monthlyDemand(g) / 30.0
+                fun has(it: Building) = it.stock[o] > 0 && g in it.type.sells
+                val sellers = shops.filter { has(it) }
+                // price elasticity: the cheapest offer sets how many people buy at all
+                val cheapest = sellers.minOfOrNull { it.pm[o] } ?: 1.0
+                val daily = c.monthlyDemand(g) / 30.0 * Math.pow(cheapest, -1.6).coerceIn(0.25, 1.9)
                 c.acc[o] += daily
                 val capAcc = daily * 3 + 1
                 var unmet = false
                 if (c.acc[o] > capAcc) { c.acc[o] = capAcc; unmet = true }
-                fun has(it: Building) = it.stock[o] > 0 && g in it.type.sells
-                val sellers = shops.filter { has(it) }
                 var playerStock = 0
                 for (s in shops) if (s.owner == 0) playerStock += s.stock[o]
                 while (c.acc[o] >= 1.0) {
                     val live = sellers.filter { has(it) }
                     if (live.isEmpty()) break
-                    val tw = live.sumOf { it.type.appeal + 0.6 * it.ad }
+                    fun wt(b: Building) = (b.type.appeal + 0.6 * b.ad) * Math.pow(b.pm[o], -3.0)
+                    val tw = live.sumOf { wt(it) }
                     var pick = rnd.nextDouble() * tw
                     var s = live.last()
-                    for (cand in live) { pick -= cand.type.appeal + 0.6 * cand.ad; if (pick <= 0) { s = cand; break } }
-                    val price = c.price(g).toLong()
+                    for (cand in live) { pick -= wt(cand); if (pick <= 0) { s = cand; break } }
+                    val price = (c.price(g) * s.pm[o]).toLong()
                     if (s.owner == 0) {
                         s.stock[o]--; earn(price, F_SALES); s.revMonth += price; s.revToday += price; c.playerSoldMonth[o]++
                     } else {
@@ -990,7 +995,17 @@ class World {
         }
     }
 
+    /** Competitors react to the player's prices. */
+    private fun aiPricing() {
+        for (s in buildings) if (s.owner > 0 && s.type.kind == Kind.SHOP) for (g in s.type.sells) {
+            val o = g.ordinal
+            val rival = buildings.filter { it.owner == 0 && it.city == s.city && g in it.type.sells }.minOfOrNull { it.pm[o] }
+            s.pm[o] = if (rival != null) max(0.8, min(s.pm[o], rival - 0.05)) else min(1.15, s.pm[o] + 0.03)
+        }
+    }
+
     private fun monthEnd() {
+        aiPricing()
         for (b in buildings) if (b.owner == 0) spend(upkeepOf(b), F_UPKEEP)
         for (v in vehicles) pay(v.owner, v.type.upkeep.toLong(), F_TRANSPORT)
         for (b in buildings) if (b.owner == 0 && b.ad > 0) spend(400L * b.ad, F_UPKEEP)

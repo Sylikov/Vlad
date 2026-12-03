@@ -10,8 +10,8 @@ android {
         applicationId = "com.vlad.industry"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.6.2"
+        versionCode = 9
+        versionName = "0.7"
     }
     buildTypes {
         release { isMinifyEnabled = false }

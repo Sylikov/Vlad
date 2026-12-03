@@ -30,7 +30,7 @@ object Save {
         for (b in w.buildings) {
             val j = JSONObject()
             j.put("id", b.id); j.put("t", b.type.name); j.put("x", b.x); j.put("y", b.y); j.put("o", b.owner)
-            j.put("lv", b.level); j.put("ad", b.ad); j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
+            j.put("lv", b.level); j.put("ad", b.ad); if (b.type.kind == Kind.SHOP) j.put("pm", ints(IntArray(b.pm.size) { (b.pm[it] * 100).toInt() })); j.put("p", b.progress); j.put("s", ints(b.stock)); j.put("rl", b.revLast); j.put("pl", b.producedLast)
             bs.put(j)
         }
         o.put("buildings", bs)
@@ -88,7 +88,7 @@ object Save {
         for (i in 0 until bs.length()) {
             val j = bs.getJSONObject(i)
             val b = Building(j.getInt("id"), BType.valueOf(j.getString("t")), j.getInt("x"), j.getInt("y"), j.getInt("o"))
-            b.level = j.optInt("lv", 1); b.ad = j.optInt("ad"); b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
+            b.level = j.optInt("lv", 1); b.ad = j.optInt("ad"); if (j.has("pm")) { val a = IntArray(b.pm.size) { 100 }; parseInts(j.getString("pm"), a); for (k in a.indices) b.pm[k] = a[k] / 100.0 }; b.progress = j.getInt("p"); parseInts(j.getString("s"), b.stock)
             b.revLast = j.optLong("rl"); b.producedLast = j.optInt("pl")
             if (b.type.kind == Kind.SHOP) b.city = w.cityNear(b.x, b.y)
             w.buildings.add(b); w.bById[b.id] = b; for ((tx, ty) in b.tiles()) w.bld[w.idx(tx, ty)] = b.id

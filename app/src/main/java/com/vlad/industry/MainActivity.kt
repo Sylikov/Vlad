@@ -323,7 +323,7 @@ class MainActivity : Activity() {
         val vs = w.vehicles.filter { it.involves(b) }
         sb.append("\nТранспорт (${vs.size}):\n")
         for (v in vs) sb.append("  ${v.describe()}${if (v.stuck) " ⚠ нет пути" else ""}, перевезено ${v.delivered}\n")
-        sb.append("\nСодержание: ${fmt(b.type.upkeep * b.level)} \$/мес")
+        sb.append("\nСодержание: ${fmt(w.upkeepOf(b))} \$/мес")
         val d = dlg("${b.type.icon} ${b.type.title}").setMessage(sb)
         if (b.size > 1 && b.level < MAX_LEVEL) d.setPositiveButton("Улучшить ★ (${fmt(b.type.upgradeCost(b.level))} \$)") { _, _ ->
             val err = w.upgrade(b); view.msg(err?.let { "❌ $it" } ?: "⬆ ${b.type.title}: уровень ${b.level}")
@@ -331,14 +331,36 @@ class MainActivity : Activity() {
         if (b.type.kind == Kind.SHOP) {
             sb.append("\nРеклама: ${if (b.ad == 0) "нет" else "уровень ${b.ad} (${400 * b.ad} \$/мес)"}")
             d.setMessage(sb)
-            d.setPositiveButton("📣 Реклама") { _, _ ->
-                val lv = arrayOf("Без рекламы", "Листовки — 400 \$/мес", "Газеты — 800 \$/мес", "Радио и плакаты — 1 200 \$/мес")
-                show(dlg("Реклама магазина (покупатели чаще выбирают ваш магазин)").setItems(lv) { _, k -> b.ad = k; view.msg("📣 Реклама: ${lv[k]}") })
-            }
+            d.setPositiveButton("💲 Цены и реклама") { _, _ -> shopPrices(b) }
         }
         d.setNegativeButton("Снести") { _, _ -> demolishDialog(b) }
         if (vs.isNotEmpty()) d.setNeutralButton("Транспорт") { _, _ -> vehicleList(vs) }
         show(d)
+    }
+
+    private fun pct(m: Double) = (Math.round((m - 1) * 100)).toInt().let { if (it > 0) "+$it%" else if (it < 0) "$it%" else "рынок" }
+
+    private fun shopPrices(b: Building) {
+        val w = world
+        val c = w.cities.getOrNull(b.city) ?: return
+        val goods = b.type.sells.filter { it.consumer && w.goodAvail(it) }
+        val items = (listOf("📣 Реклама: ${if (b.ad == 0) "нет" else "уровень ${b.ad}"}") + goods.map { g ->
+            val o = g.ordinal
+            val rivals = w.buildings.filter { it !== b && it.city == b.city && g in it.type.sells }
+            val rv = rivals.minOfOrNull { it.pm[o] }?.let { " · конкуренты от ${(c.price(g) * it).toInt()} \$" } ?: ""
+            "${g.icon} ${g.title}: ${(c.price(g) * b.pm[o]).toInt()} \$ (${pct(b.pm[o])})$rv"
+        }).toTypedArray()
+        show(dlg("Цены в магазине · ${c.name}").setItems(items) { _, k ->
+            if (k == 0) {
+                val lv = arrayOf("Без рекламы", "Листовки — 400 \$/мес", "Газеты — 800 \$/мес", "Радио и плакаты — 1 200 \$/мес")
+                show(dlg("Реклама магазина (покупатели чаще выбирают ваш магазин)").setItems(lv) { _, a -> b.ad = a; view.msg("📣 Реклама: ${lv[a]}") })
+            } else {
+                val g = goods[k - 1]
+                val lv = doubleArrayOf(0.7, 0.85, 1.0, 1.15, 1.3, 1.5)
+                val names = lv.map { m -> "${(c.price(g) * m).toInt()} \$ (${pct(m)})" + when { m < 0.9 -> " — больше покупателей"; m > 1.2 -> " — меньше покупателей"; else -> "" } }.toTypedArray()
+                show(dlg("${g.icon} ${g.title}: цена").setItems(names) { _, a -> b.pm[g.ordinal] = lv[a]; view.msg("💲 ${g.title}: ${names[a]}"); shopPrices(b) })
+            }
+        })
     }
 
     private fun vehicleList(vs: List<Vehicle>) {

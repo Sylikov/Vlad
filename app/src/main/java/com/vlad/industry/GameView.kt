@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
@@ -69,7 +70,7 @@ class GameView(private val act: MainActivity) : View(act) {
         val dt = if (lastFrame == 0L) 0.0 else min(0.1, (now - lastFrame) / 1e9)
         lastFrame = now
         world.update(dt * speeds[speedIdx])
-        canvas.drawColor(Color.rgb(30, 60, 90))
+        canvas.drawColor(Color.rgb(38, 44, 52))
         canvas.save()
         canvas.translate(camX, camY)
         canvas.scale(zoom, zoom)
@@ -108,10 +109,15 @@ class GameView(private val act: MainActivity) : View(act) {
         for (y in 0 until N) for (x in 0 until N) {
             if (!visible(x, y)) continue
             val i = w.idx(x, y)
+            val hsh = ((x * 73856093) xor (y * 19349663)).let { (it ushr 3) % 9 } - 4
             fill.color = when (w.terrain[i]) {
-                T_WATER -> if ((x + y + w.day / 2) % 7 == 0) Color.rgb(90, 170, 230) else Color.rgb(70, 155, 220)
-                T_FOREST -> Color.rgb(78, 128, 50)
-                else -> if ((x + y) % 2 == 0) Color.rgb(124, 179, 66) else Color.rgb(116, 172, 60)
+                T_WATER -> { val shore = (x > 0 && w.terrain[i - 1] != T_WATER) || (y > 0 && w.terrain[i - N] != T_WATER)
+                    if (shore) Color.rgb(96, 168, 168) else if ((x * 3 + y + w.day / 3) % 11 == 0) Color.rgb(70, 140, 150) else Color.rgb(52, 118, 136) }
+                T_FOREST -> Color.rgb(74 + hsh, 104 + hsh, 52)
+                else -> { // painted look: fertile land is lush, poor land is dry and ochre
+                    val f = ((w.rich[i] - 50) / 110f).coerceIn(0f, 1f)
+                    Color.rgb((196 - 70 * f).toInt() + hsh * 2, (178 - 12 * f).toInt() + hsh * 2, (104 - 40 * f).toInt() + hsh)
+                }
             }
             diamond(x.toFloat(), y.toFloat()); c.drawPath(path, fill)
             if (w.deposit[i] != D_NONE && w.bld[i] == -1) {
@@ -218,6 +224,48 @@ class GameView(private val act: MainActivity) : View(act) {
         fill.color = top; c.drawPath(path, fill)
     }
 
+    private val walls = intArrayOf(Color.rgb(232, 214, 176), Color.rgb(214, 170, 120), Color.rgb(196, 196, 186), Color.rgb(222, 190, 160), Color.rgb(176, 120, 96))
+    private val roofs = intArrayOf(Color.rgb(120, 78, 60), Color.rgb(84, 92, 104), Color.rgb(150, 96, 52), Color.rgb(96, 70, 80))
+
+    /** City buildings: tall blocks in the centre (taller as the city grows and time passes), cottages at the edge. */
+    private fun drawHouse(c: Canvas, x: Int, y: Int, city: City) {
+        val hv = (x * 7919 + y * 104729) and 0x7fffffff
+        val d = max(abs(x - city.cx), abs(y - city.cy))
+        val year = world.year()
+        val core = (2 + city.pop / 9000).coerceAtMost(6)
+        val wall = walls[hv % walls.size]
+        if (x == city.cx && y == city.cy) { // town hall
+            box(c, x, y, 0.78f, 34f, Color.rgb(70, 110, 90), Color.rgb(236, 228, 210))
+            val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+            fill.color = Color.rgb(70, 110, 90); c.drawCircle(cx, cy - 40, 7f, fill)
+            return
+        }
+        if (d <= core) {
+            val floors = 2 + (core - d) + hv % 3 + (if (year >= 1950) 3 else 0) + (if (year >= 1975) 3 else 0)
+            val h = floors * 6f
+            val modern = year >= 1950 && hv % 3 == 0
+            val wc = if (modern) Color.rgb(170, 186, 196) else wall
+            box(c, x, y, 0.72f, h, shade(wc, 0.75f), wc)
+            // windows
+            val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+            fill.color = if (modern) Color.rgb(90, 130, 160) else Color.rgb(250, 230, 150)
+            for (f in 0 until floors) { val wy = cy - 4 - f * 6f
+                c.drawRect(cx - 17, wy - 3, cx - 14, wy, fill); c.drawRect(cx - 9, wy, cx - 6, wy + 3, fill)
+                c.drawRect(cx + 6, wy, cx + 9, wy + 3, fill); c.drawRect(cx + 14, wy - 3, cx + 17, wy, fill) }
+        } else {
+            // cottage with a pitched roof
+            val h = 8f + hv % 3 * 2
+            val k = 0.5f + (hv % 4) * 0.04f
+            box(c, x, y, k, h, wall, wall)
+            val cx = isoX(x + 0.5f, y + 0.5f); val cy = isoY(x + 0.5f, y + 0.5f)
+            val hw = TW / 2 * k; val hh = TH / 2 * k
+            fill.color = roofs[hv % roofs.size]
+            path.reset(); path.moveTo(cx - hw, cy - h); path.lineTo(cx, cy + hh - h); path.lineTo(cx, cy - h - 10); path.lineTo(cx - hw / 2, cy - h - 10 - hh / 2); path.close(); c.drawPath(path, fill)
+            fill.color = shade(roofs[hv % roofs.size], 0.7f)
+            path.reset(); path.moveTo(cx, cy + hh - h); path.lineTo(cx + hw, cy - h); path.lineTo(cx + hw / 2, cy - h - 10 - hh / 2); path.lineTo(cx, cy - h - 10); path.close(); c.drawPath(path, fill)
+        }
+    }
+
     private fun drawObjects(c: Canvas) {
         val w = world
         for (s in 0..2 * N - 2) {
@@ -237,8 +285,7 @@ class GameView(private val act: MainActivity) : View(act) {
                 val hc = w.house[i]
                 if (hc != -1) {
                     val city = w.cities[hc]
-                    if (x == city.cx && y == city.cy) box(c, x, y, 0.7f, 30f, Color.rgb(200, 60, 50), Color.rgb(230, 220, 200))
-                    else box(c, x, y, 0.55f, 10f + ((x * 7 + y * 3) % 4) * 4, Color.rgb(180, 70, 55), Color.rgb(235, 215, 180))
+                    drawHouse(c, x, y, city)
                 }
                 val bid = w.bld[i]
                 if (bid != -1) {

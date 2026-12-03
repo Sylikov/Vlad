@@ -36,3 +36,10 @@
 ./gradlew assembleDebug
 ```
 Нужен Android SDK (platform 34); путь задаётся в `local.properties` (`sdk.dir=...`).
+
+## v0.7
+- Cities are farther apart; industry is banned within a zone around each city that grows with the city.
+- Land price: building and upkeep cost more near cities and less far away.
+- Soil fertility and deposit richness vary across the map; the placement preview shows them.
+- Shop prices per product: cheaper means more buyers; competitors undercut you.
+- New map style: warm palette, soil colour shows fertility, multi-storey city centres and cottages.
