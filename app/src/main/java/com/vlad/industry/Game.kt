@@ -169,6 +169,7 @@ class City(val name: String, val cx: Int, val cy: Int, var pop: Int) {
 
 class Building(val id: Int, val type: BType, val x: Int, val y: Int, var owner: Int) {
     var ad = 0
+    var revToday = 0L
     val size = type.size
     var level = 1
     val stock = IntArray(Good.entries.size)
@@ -255,6 +256,12 @@ class World {
     var scenario = 0
     var gameOverReason = ""
     val researched = mutableSetOf<String>()
+    var tutStep = -1
+    var difficulty = 1
+    val loanRate get() = intArrayOf(4, 6, 8)[difficulty]
+    val aiGraceMonths get() = intArrayOf(24, 10, 2)[difficulty]
+    class Floater(val x: Float, val y: Float, val text: String, val t0: Long)
+    val floaters = ArrayList<Floater>()
     val eraMult = DoubleArray(Good.entries.size) { 1.0 }
     val undo = ArrayList<UndoAct>()
     private var batch: ArrayList<Triple<Int, Int, Int>>? = null
@@ -741,6 +748,11 @@ class World {
         day++
         for (b in buildings) produce(b)
         sellInCities()
+        val now = System.currentTimeMillis()
+        for (b in buildings) if (b.revToday > 0) {
+            if (floaters.size < 40) floaters.add(Floater(b.x + 0.5f, b.y + 0.5f, "+${fmt(b.revToday)} \$", now))
+            b.revToday = 0
+        }
         if (day % 30 == 0) monthEnd()
         if (day % 360 == 0) yearEnd()
     }
@@ -788,7 +800,7 @@ class World {
                     for (cand in live) { pick -= 1.0 + 0.6 * cand.ad; if (pick <= 0) { s = cand; break } }
                     val price = c.price(g).toLong()
                     if (s.owner == 0) {
-                        s.stock[o]--; earn(price, F_SALES); s.revMonth += price; c.playerSoldMonth[o]++
+                        s.stock[o]--; earn(price, F_SALES); s.revMonth += price; s.revToday += price; c.playerSoldMonth[o]++
                     } else {
                         val co = companies[s.owner - 1]; co.inv[o]--; co.money += price; co.profitMonth += price
                     }
@@ -812,7 +824,7 @@ class World {
         for (b in buildings) if (b.owner == 0 && b.ad > 0) spend(400L * b.ad, F_UPKEEP)
         undo.clear()
         updateEra()
-        if (loan > 0) spend(loan * 6 / 100 / 12, F_INTEREST)
+        if (loan > 0) spend(loan * loanRate / 100 / 12, F_INTEREST)
         for (b in buildings) { b.revLast = b.revMonth; b.revMonth = 0; b.producedLast = b.producedMonth; b.producedMonth = 0 }
         for ((ci, c) in cities.withIndex()) {
             val avail = Good.entries.filter { it.consumer && goodAvail(it) }
@@ -871,6 +883,7 @@ class World {
     private fun aiMonth() {
         for ((k, co) in companies.withIndex()) {
             if (co.acquired) continue
+            if (day / 30 < aiGraceMonths) continue
             val own = buildings.filter { it.owner == k + 1 }
             val upkeep = own.sumOf { it.type.upkeep.toLong() }
             co.money -= upkeep

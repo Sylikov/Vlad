@@ -18,23 +18,53 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        var loaded = false
         world = try {
-            if (saveFile.exists()) Save.fromJson(saveFile.readText()).also { it.notify("Игра загружена") } else newWorld()
+            if (saveFile.exists()) Save.fromJson(saveFile.readText()).also { loaded = true } else newWorld()
         } catch (e: Exception) { N = 56; newWorld() }
         view = GameView(this)
-        setContentView(view)
+        showMenu(loaded)
         hideBars()
-        if (world.day == 0 && world.buildings.isEmpty()) newGameDialog(first = true)
+    }
+
+    private var inGame = false
+    private var menu: MenuView? = null
+
+    private fun showMenu(canContinue: Boolean) {
+        if (inGame) save()
+        inGame = false
+        menu = MenuView(this, canContinue)
+        setContentView(menu)
+    }
+
+    private fun enterGame() {
+        if (!inGame) { setContentView(view); inGame = true; menu = null }
+    }
+
+    fun continueGame() { enterGame(); world.notify("Игра загружена") }
+
+    fun startTutorial() {
+        Tutorial.reset()
+        val w = newWorld(0, 56, 6, 2, 1900, 150_000, 0)
+        w.tutStep = 0
+        start(w, help = false)
+        view.centerOn(w.cities[0].cx + 5f, w.cities[0].cy + 3f)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (inGame) showMenu(true) else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     private fun newWorld() = World().also { it.generate() }
 
-    private fun newWorld(sc: Int, size: Int, cities: Int, ai: Int, year: Int, money: Long): World {
+    private fun newWorld(sc: Int, size: Int, cities: Int, ai: Int, year: Int, money: Long, dif: Int): World {
         N = size
         val w = World()
-        w.scenario = sc; w.startYear = year; w.money = money
+        w.difficulty = dif
+        w.scenario = sc; w.startYear = year; w.money = money * longArrayOf(14, 10, 7)[dif] / 10
         w.generate(cities, ai)
-        for (co in w.companies) co.money = maxOf(250_000L, money * 3 / 2)
+        for (co in w.companies) co.money = maxOf(250_000L, money * 3 / 2) * longArrayOf(7, 10, 14)[dif] / 10
         w.notify("🎯 Цель: ${SCENARIOS[sc].goal}")
         return w
     }
@@ -42,10 +72,10 @@ class MainActivity : Activity() {
     fun newGameDialog(first: Boolean = false) {
         val items = SCENARIOS.map { "${it.title}\n    ${it.desc}\n    🎯 ${it.goal}" }.toTypedArray()
         show(dlg(if (first) "Индустрия — выберите сценарий" else "Новая игра").setItems(items) { _, k ->
-            if (k == 0) customDialog() else {
+            if (k == 0) customDialog() else difficultyDialog { dif ->
                 val sc = SCENARIOS[k]
                 val ai = if (k == 4) 4 else 3
-                start(newWorld(k, 56, if (k == 3) 8 else 6, ai, sc.year, sc.money))
+                start(newWorld(k, 56, if (k == 3) 8 else 6, ai, sc.year, sc.money, dif))
             }
         }.also { if (!first) it.setNegativeButton("Отмена", null) })
     }
@@ -58,19 +88,31 @@ class MainActivity : Activity() {
             show(dlg("Конкуренты").setItems(ais) { _, a ->
                 val years = intArrayOf(1900, 1930, 1960); val money = longArrayOf(150_000, 400_000, 1_500_000)
                 val yn = arrayOf("1900 — эпоха пара (150 000 \$)", "1930 — эпоха моторов (400 000 \$)", "1960 — эпоха электроники (1 500 000 \$)")
-                show(dlg("Стартовый год").setItems(yn) { _, y -> start(newWorld(0, sizes[s], cityN[s], a, years[y], money[y])) })
+                show(dlg("Стартовый год").setItems(yn) { _, y -> difficultyDialog { dif -> start(newWorld(0, sizes[s], cityN[s], a, years[y], money[y], dif)) } })
             })
         })
     }
 
-    private fun start(w: World) {
+    private fun difficultyDialog(then: (Int) -> Unit) {
+        val items = arrayOf(
+            "🟢 Лёгкая\n    +40% стартовых денег, кредит 4%, конкуренты начинают через 2 года",
+            "🟡 Обычная\n    кредит 6%, конкуренты начинают через 10 месяцев",
+            "🔴 Сложная\n    −30% денег, кредит 8%, богатые конкуренты стартуют сразу")
+        show(dlg("Сложность").setItems(items) { _, k -> then(k) })
+    }
+
+    private fun start(w: World, help: Boolean = true) {
+        enterGame()
+        Tutorial.reset()
         world = w
         view.world = w
         view.tool = Tool.INFO; view.routeFrom = null; view.placeType = null
         view.centerOn(N / 2f, N / 2f)
         gameOverShown = false
         save()
-        if (w.buildings.none { it.owner == 0 }) view.post { helpDialog() }
+        if (help && w.buildings.none { it.owner == 0 }) view.post {
+            show(dlg("Новая игра").setMessage("🎯 ${SCENARIOS[w.scenario].goal}\n\nВпервые играете? Пройдите 🎓 обучение из главного меню (кнопка «Назад»).").setPositiveButton("Начать", null))
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -82,7 +124,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        save()
+        if (inGame) save()
     }
 
     private fun save() {
@@ -274,14 +316,14 @@ class MainActivity : Activity() {
 
     fun companyMenu() {
         val items = arrayOf("📊 Финансовый отчёт", "📈 Графики и статистика", "🏦 Взять кредит 50 000 \$", "💸 Погасить кредит 50 000 \$", "🏆 Рейтинг компаний",
-            "🚚 Весь транспорт", "💡 Технологии и изобретения", "❓ Справка", "💾 Сохранить", "🆕 Новая игра")
+            "🚚 Весь транспорт", "🏠 Главное меню", "💡 Технологии и изобретения", "❓ Справка", "💾 Сохранить", "🆕 Новая игра")
         show(dlg("Компания").setItems(items) { _, k ->
             when (k) {
                 0 -> financeDialog()
                 1 -> statsDialog()
                 2 -> {
                     if (world.loan + 50_000 > world.maxLoan) view.msg("❌ Банк отказал: лимит ${fmt(world.maxLoan)} \$")
-                    else { world.loan += 50_000; world.money += 50_000; view.msg("🏦 Получен кредит 50 000 \$ (6% годовых)") }
+                    else { world.loan += 50_000; world.money += 50_000; view.msg("🏦 Получен кредит 50 000 \$ (${world.loanRate}% годовых)") }
                 }
                 3 -> {
                     val v = minOf(50_000L, world.loan)
@@ -290,23 +332,16 @@ class MainActivity : Activity() {
                 }
                 4 -> ratingDialog()
                 5 -> vehicleList(world.vehicles.toList())
-                6 -> techDialog()
-                7 -> helpDialog()
-                8 -> { save(); view.msg("💾 Сохранено") }
-                9 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
+                6 -> showMenu(true)
+                7 -> techDialog()
+                8 -> helpDialog()
+                9 -> { save(); view.msg("💾 Сохранено") }
+                10 -> show(dlg("Начать новую игру?").setMessage("Текущий прогресс будет потерян.")
                     .setPositiveButton("Да") { _, _ -> newGameDialog() }.setNegativeButton("Нет", null))
             }
         })
     }
 
-    private fun restart() {
-        world = newWorld()
-        view.world = world
-        view.tool = Tool.INFO; view.routeFrom = null; view.placeType = null
-        view.centerOn(N / 2f, N / 2f)
-        gameOverShown = false
-        save()
-    }
 
     private fun financeDialog() {
         val w = world

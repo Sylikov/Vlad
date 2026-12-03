@@ -118,4 +118,28 @@ class SimTest {
         assertNull(w.buyout(0)); assertTrue(w.buildings.none { it.owner == 1 })
         println("houses=${w.house.count { it == 0 }} pop=${city.pop} hist=${city.histPop.size}")
     }
+
+    @Test
+    fun tutorialFlow() {
+        N = 56
+        val w = World(); w.difficulty = 0; w.generate(6, 2); w.tutStep = 1
+        Tutorial.reset()
+        val order = listOf(BType.FARM, BType.MILL, BType.BAKERY, BType.SHOP)
+        val built = HashMap<BType, Building>()
+        for (t in order) {
+            val (i, _) = Tutorial.site(w, t)!!
+            built[t] = w.place(t, i % N, i / N)
+            assertTrue(Tutorial.steps[w.tutStep].done(w)); w.tutStep++
+        }
+        for ((a, b) in listOf(BType.FARM to BType.MILL, BType.MILL to BType.BAKERY, BType.BAKERY to BType.SHOP)) {
+            val from = built[a]!!; val to = built[b]!!
+            if (w.findPath(from, to, ROAD) == null) assertNull(w.buildRoadTiles(w.planRoad(from, to)!!.first))
+            assertNull(w.addVehicle(VType.CART, from, to))
+            assertTrue(Tutorial.steps[w.tutStep].done(w)); w.tutStep++
+        }
+        var days = 0
+        while (!Tutorial.steps[w.tutStep].done(w) && days < 400) { repeat(10) { w.update(0.1) }; days++ }
+        println("tutorial: first sale after $days days, money=${w.money}, ai buildings=${w.buildings.count { it.owner > 0 }}")
+        assertTrue(days < 400)
+    }
 }

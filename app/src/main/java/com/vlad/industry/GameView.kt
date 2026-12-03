@@ -76,9 +76,12 @@ class GameView(private val act: MainActivity) : View(act) {
         drawObjects(canvas)
         drawVehicles(canvas)
         drawGhost(canvas)
+        drawFloaters(canvas)
+        drawTutorialTarget(canvas)
         canvas.restore()
         drawHud(canvas)
         drawMinimap(canvas)
+        drawTutorial(canvas)
         if (world.gameOver) act.onGameOver()
         postInvalidateOnAnimation()
     }
@@ -219,8 +222,17 @@ class GameView(private val act: MainActivity) : View(act) {
                     text.textSize = if (b.size > 1) 26f else 18f; text.textAlign = Paint.Align.CENTER
                     c.drawText(b.type.icon, bx, by - h + 6, text)
                     if (b.level > 1) { text.textSize = 11f; c.drawText("★".repeat(b.level - 1), bx, by - h + 20, text) }
-                    if (b.owner == 0 && b.idleReason.startsWith("не")) {
-                        text.textSize = 12f; c.drawText("❗", bx - 22, by - h - 6, text)
+                    if (b.owner == 0 && b.type.output != null) {
+                        val badge = when {
+                            b.idleReason.startsWith("не") -> "❗"
+                            b.idleReason.startsWith("склад") -> "📦"
+                            w.vehicles.none { it.from === b } -> "❓"
+                            else -> null
+                        }
+                        if (badge != null) {
+                            fill.color = Color.argb(200, 255, 255, 255); c.drawCircle(bx - 20, by - h - 12, 10f, fill)
+                            text.textSize = 13f; c.drawText(badge, bx - 20, by - h - 7, text)
+                        }
                     }
                     if (b === routeFrom) {
                         stroke.color = Color.YELLOW; stroke.strokeWidth = 3f
@@ -277,12 +289,17 @@ class GameView(private val act: MainActivity) : View(act) {
         val sp = if (speeds[speedIdx] == 0) "⏸ пауза" else "▶×${speeds[speedIdx]}"
         c.drawText("💰 ${fmt(w.money)} \$", 10 * dens, topH - 10 * dens, text)
         text.color = Color.WHITE
-        c.drawText("📅 ${w.dateStr()}   $sp   🏦 кредит ${fmt(w.loan)}   📈 капитал ${fmt(w.companyValue())}", 190 * dens, topH - 10 * dens, text)
+        val mx = 10 * dens + text.measureText("💰 ${fmt(w.money)} \$") + 24 * dens
+        var line = "📅 ${w.dateStr()}   $sp"
+        for (part in listOf("   🏦 ${fmt(w.loan)}", "   📈 ${fmt(w.companyValue())}")) {
+            if (mx + text.measureText(line + part) < width - 10 * dens) line += part
+        }
+        c.drawText(line, mx, topH - 10 * dens, text)
 
         // messages
         val now = System.currentTimeMillis()
         text.textSize = 13 * dens
-        var yy = topH + 20 * dens
+        var yy = topH + 20 * dens + tutH
         for ((m, t) in w.messages) {
             if (now - t > 9000) continue
             val tw = text.measureText(m)
@@ -318,11 +335,86 @@ class GameView(private val act: MainActivity) : View(act) {
             text.textSize = 22 * dens
             val ic = if (t == Tool.SPEED) (if (speeds[speedIdx] == 0) "⏸" else "⏩") else t.icon
             c.drawText(ic, l + bw / 2, height - barH + 27 * dens, text)
-            text.textSize = 11 * dens
+            text.textSize = minOf(11 * dens, bw / 7.5f)
             val lab = if (t == Tool.SPEED) (if (speeds[speedIdx] == 0) "Пауза" else "×${speeds[speedIdx]}") else t.label
             c.drawText(lab, l + bw / 2, height - 8 * dens, text)
         }
         text.textAlign = Paint.Align.LEFT
+    }
+
+    // ------------------------------------------------------------ floaters & tutorial
+    private fun drawFloaters(c: Canvas) {
+        val now = System.currentTimeMillis()
+        world.floaters.removeAll { now - it.t0 > 1800 }
+        text.textAlign = Paint.Align.CENTER; text.textSize = 15f; text.isFakeBoldText = true
+        for (f in world.floaters) {
+            val age = (now - f.t0) / 1800f
+            val sx = isoX(f.x, f.y); val sy = isoY(f.x, f.y) - 40 - age * 45
+            text.color = Color.argb((255 * (1 - age)).toInt(), 0, 0, 0)
+            c.drawText(f.text, sx + 1, sy + 1, text)
+            text.color = Color.argb((255 * (1 - age)).toInt(), 120, 255, 120)
+            c.drawText(f.text, sx, sy, text)
+        }
+        text.color = Color.WHITE; text.isFakeBoldText = false
+    }
+
+    private val tutRect = RectF()
+    private var tutTapped = false
+    private var tutH = 0f
+    private val pulse get() = ((System.currentTimeMillis() % 1000) / 1000f).let { if (it < 0.5f) it * 2 else 2 - it * 2 }
+
+    private fun curStep(): TutStep? = world.tutStep.takeIf { it >= 0 }?.let { Tutorial.steps.getOrNull(it) }
+
+    private fun drawTutorialTarget(c: Canvas) {
+        val s = curStep() ?: return
+        val (i, sz) = s.target(world) ?: return
+        stroke.color = Color.argb((120 + 135 * pulse).toInt(), 255, 235, 59); stroke.strokeWidth = 4f
+        diamond((i % N).toFloat(), (i / N).toFloat(), sz.toFloat(), sz.toFloat()); c.drawPath(path, stroke)
+        val cx = isoX(i % N + sz / 2f, i / N + sz / 2f); val cy = isoY(i % N + sz / 2f, i / N + sz / 2f)
+        text.textSize = 26f; text.textAlign = Paint.Align.CENTER
+        c.drawText("👇", cx, cy - 40 - pulse * 12, text)
+    }
+
+    private fun drawTutorial(c: Canvas) {
+        val s = curStep()
+        if (s == null) { tutH = 0f; tutRect.setEmpty(); return }
+        if (!s.tap && s.done(world)) { world.tutStep++; return }
+        // highlight toolbar button
+        s.tool?.let { tl ->
+            val bw = width.toFloat() / Tool.entries.size
+            val l = tl.ordinal * bw
+            stroke.color = Color.argb((150 + 105 * pulse).toInt(), 255, 235, 59); stroke.strokeWidth = 3 * dens
+            c.drawRect(l + 3, height - barH + 3, l + bw - 3, height - 3f, stroke)
+        }
+        val maxW = minOf(560 * dens, width - 160 * dens)
+        text.textSize = 13 * dens; text.textAlign = Paint.Align.LEFT
+        val lines = ArrayList<String>()
+        for (para in s.text.split("\n")) {
+            var cur = ""
+            for (word in para.split(" ")) {
+                val tryL = if (cur.isEmpty()) word else "$cur $word"
+                if (text.measureText(tryL) > maxW - 24 * dens && cur.isNotEmpty()) { lines.add(cur); cur = word } else cur = tryL
+            }
+            lines.add(cur)
+        }
+        val lh = 17 * dens
+        val boxH = lines.size * lh + 16 * dens + (if (s.tap) lh else 0f)
+        val left = 8 * dens; val top = topH + 6 * dens
+        tutRect.set(left, top, left + maxW, top + boxH)
+        tutH = boxH + 6 * dens
+        fill.color = Color.argb(235, 25, 35, 60); c.drawRoundRect(tutRect, 12 * dens, 12 * dens, fill)
+        stroke.color = Color.rgb(255, 213, 79); stroke.strokeWidth = 2 * dens; c.drawRoundRect(tutRect, 12 * dens, 12 * dens, stroke)
+        var y = top + 8 * dens + 13 * dens
+        for (ln in lines) { c.drawText(ln, left + 12 * dens, y, text); y += lh }
+        if (s.tap) { text.color = Color.rgb(255, 213, 79); c.drawText("Нажмите здесь ▶", left + 12 * dens, y, text); text.color = Color.WHITE }
+    }
+
+    private fun tutorialTap() {
+        val s = curStep() ?: return
+        if (s.tap) {
+            world.tutStep++
+            if (world.tutStep >= Tutorial.steps.size) { world.tutStep = -1; msg("🎓 Обучение завершено. Удачи, промышленник!") }
+        }
     }
 
     // ------------------------------------------------------------ placement preview
@@ -423,6 +515,8 @@ class GameView(private val act: MainActivity) : View(act) {
         scaleDet.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (tutRect.contains(e.x, e.y)) { tutTapped = true; return true }
+                tutTapped = false
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
                 dragging = false; multi = false; lastBuild = -1
                 uiDown = e.y > height - barH || e.y < topH || miniHit(e.x, e.y) != null
@@ -447,6 +541,7 @@ class GameView(private val act: MainActivity) : View(act) {
                 }
             }
             MotionEvent.ACTION_UP -> {
+                if (tutTapped) { tutTapped = false; tutorialTap(); return true }
                 if (tool == Tool.ROAD || tool == Tool.RAIL) world.endBatch(if (tool == Tool.ROAD) "дорога" else "рельсы")
                 if (uiDown) { if (e.y > height - barH) toolbarTap(e.x) else miniHit(e.x, e.y)?.let { centerNow(it.first, it.second) } }
                 else if (!dragging && !multi) tap(e.x, e.y)
